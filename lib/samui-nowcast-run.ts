@@ -127,7 +127,7 @@ async function persist(locationId: string, decision: NowcastDecision, scans: Rad
       kind: scan.kind,
       cells: scan.cells,
     }));
-    // Runs every 10 minutes overlap on most frames: keep the first copy of each frame.
+    // Overlapping runs (ingest at :05, refresh at :35) share frames: keep the first copy.
     const { error: archiveError } = await sb
       .from('samui_radar_archive')
       .upsert(rows, { onConflict: 'location_id,frame_time_utc,kind', ignoreDuplicates: true });

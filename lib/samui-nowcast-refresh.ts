@@ -1,9 +1,9 @@
 /**
- * Radar nowcast between Spire ingests (every 10 minutes from cron-job.org).
+ * Radar nowcast between Spire ingests (hourly at :35 ICT from cron-job.org).
  *
  * The 4× ICT Spire ingest still runs the nowcast once after it writes rows.
  * This refresh runs the same rules on the latest radar in between, so a
- * "dry for 2 hours" call or an ETA window is never older than one radar cycle.
+ * "dry for 2 hours" call or an ETA window is never more than an hour old.
  *
  * Model percents come from `weather_forecast_snapshot` (the newest Spire
  * issuance), never from `weather_forecast`, because a published nowcast may

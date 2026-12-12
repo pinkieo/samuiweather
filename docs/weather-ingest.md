@@ -1,7 +1,7 @@
 # Spire forecast ingest (4× daily)
 
 Status: CANONICAL
-Document version: 6.0
+Document version: 7.0
 Last updated: 2026-12-12
 Last verified: NOT VERIFIED
 Owner: ProSeadure
@@ -20,7 +20,7 @@ deployed route.
 |---|---|---|
 | 00:05, 06:05, 12:05, 18:05 | Ingest | `GET /api/cron/weather-ingest?secret=` |
 | 00:10, 06:10, 12:10, 18:10 | Overview lock | `GET /api/cron/overview-lock?secret=` |
-| Every hour at :02, :12, :22, :32, :42, :52 | Radar nowcast | `GET /api/cron/nowcast?secret=` |
+| Every hour at :35 | Radar nowcast | `GET /api/cron/nowcast?secret=` |
 
 Skip a second ingest if `weather_forecast.updated_at` is younger than 180
 minutes. `?force=1` bypasses the skip.
@@ -126,8 +126,8 @@ RainViewer `weather-maps.json` and unsmoothed Universal Blue tiles
 only from RainViewer’s published palette. A pixel that is not an exact
 palette color is not given a reflectivity.
 
-Between ingests, `GET /api/cron/nowcast` runs the same rules every 10
-minutes (`lib/samui-nowcast-refresh.ts`). It reads the model percents and
+Between ingests, `GET /api/cron/nowcast` runs the same rules once an
+hour, at :35 ICT, to keep load on the free public RainViewer feed low (`lib/samui-nowcast-refresh.ts`). It reads the model percents and
 steering wind from the newest Spire issuance in
 `weather_forecast_snapshot`, never from `weather_forecast`, because a
 published nowcast may have lowered the percent there. It never writes the
@@ -187,7 +187,7 @@ response is not a substitute for that table.
 
 Cell summaries, not image bytes, go to `samui_radar_archive`, one row
 per frame (unique on location, frame time and kind; repeats from
-overlapping 10-minute runs are ignored). Nothing in
+overlapping runs are ignored). Nothing in
 this repo, Vercel cron, or the cron-job.org setup scripts deleted radar
 frames at 30 days. RainViewer itself only serves about 2 hours. The new
 purge keeps 180 days, long enough for one Northeast-monsoon season

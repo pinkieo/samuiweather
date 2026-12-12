@@ -6,7 +6,7 @@ export const revalidate = 0;
 export const maxDuration = 30;
 
 /**
- * Radar nowcast every 10 minutes between Spire ingests. Not a Vercel Hobby cron.
+ * Radar nowcast hourly (:35 ICT) between Spire ingests. Not a Vercel Hobby cron.
  * cron-job.org: GET https://www.samuiweather.com/api/cron/nowcast?secret=
  * Reads raw Spire from weather_forecast_snapshot; never writes the snapshot.
  */
