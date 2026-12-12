@@ -1,9 +1,9 @@
 /**
- * Radar nowcast between Spire ingests (hourly at :35 ICT from cron-job.org).
+ * Radar nowcast between Spire ingests (every 30 minutes from cron-job.org).
  *
  * The 4× ICT Spire ingest still runs the nowcast once after it writes rows.
  * This refresh runs the same rules on the latest radar in between, so a
- * "dry for 2 hours" call or an ETA window is never more than an hour old.
+ * "dry for 2 hours" call or an ETA window is never more than 30 minutes old.
  *
  * Model percents come from `weather_forecast_snapshot` (the newest Spire
  * issuance), never from `weather_forecast`, because a published nowcast may
@@ -15,6 +15,7 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { SAMUI_CENTER } from '@/lib/spire';
 import type { NowcastDecision } from '@/lib/samui-nowcast';
 import { runSamuiNowcastAfterIngest } from '@/lib/samui-nowcast-run';
+import { labelFinishedNowcastRuns } from '@/lib/samui-nowcast-calibration';
 
 export type NowcastSourceRow = {
   valid_time_utc: string;
@@ -79,6 +80,8 @@ export type NowcastRefreshSummary = {
   eta_latest_min: number | null;
   publish_lowering: boolean;
   published_hours: number;
+  /** Finished clear runs labelled with gauge rain this call (Brier gate feed). */
+  runs_labelled: number;
 };
 
 /** Look back 1 h and ahead 8 h: covers the 0–6 h rules with margin. */
@@ -94,6 +97,9 @@ export async function runSamuiNowcastRefresh(opts?: {
   const locationId = process.env.WEATHER_LOCATION_ID?.trim() || 'samui_opf_hybrid';
   const lat = Number(process.env.SAMUI_LAT || SAMUI_CENTER.lat) || SAMUI_CENTER.lat;
   const lon = Number(process.env.SAMUI_LON || SAMUI_CENTER.lon) || SAMUI_CENTER.lon;
+
+  // Label finished dry calls first, so this run's gate sees them.
+  const runsLabelled = await labelFinishedNowcastRuns(sb, locationId, Math.floor(nowMs / 1000)).catch(() => 0);
 
   const { data: latest, error: latestErr } = await sb
     .from('weather_forecast_snapshot')
@@ -151,6 +157,7 @@ export async function runSamuiNowcastRefresh(opts?: {
       eta_latest_min: decision.eta?.latestMin ?? null,
       publish_lowering: decision.publishLowering,
       published_hours: overrides.size,
+      runs_labelled: runsLabelled,
     },
   };
 }

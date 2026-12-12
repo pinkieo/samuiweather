@@ -1,7 +1,7 @@
 # Spire forecast ingest (4× daily)
 
 Status: CANONICAL
-Document version: 7.0
+Document version: 8.0
 Last updated: 2026-12-12
 Last verified: NOT VERIFIED
 Owner: ProSeadure
@@ -20,7 +20,7 @@ deployed route.
 |---|---|---|
 | 00:05, 06:05, 12:05, 18:05 | Ingest | `GET /api/cron/weather-ingest?secret=` |
 | 00:10, 06:10, 12:10, 18:10 | Overview lock | `GET /api/cron/overview-lock?secret=` |
-| Every hour at :35 | Radar nowcast | `GET /api/cron/nowcast?secret=` |
+| Every 30 minutes (:05, :35) | Radar nowcast | `GET /api/cron/nowcast?secret=` |
 
 Skip a second ingest if `weather_forecast.updated_at` is younger than 180
 minutes. `?force=1` bypasses the skip.
@@ -126,8 +126,9 @@ RainViewer `weather-maps.json` and unsmoothed Universal Blue tiles
 only from RainViewer’s published palette. A pixel that is not an exact
 palette color is not given a reflectivity.
 
-Between ingests, `GET /api/cron/nowcast` runs the same rules once an
-hour, at :35 ICT, to keep load on the free public RainViewer feed low (`lib/samui-nowcast-refresh.ts`). It reads the model percents and
+Between ingests, `GET /api/cron/nowcast` runs the same rules every 30
+minutes, to keep load on the free public RainViewer feed low. RainViewer
+is an internal check on Spire here, not a radar picture for guests (`lib/samui-nowcast-refresh.ts`). It reads the model percents and
 steering wind from the newest Spire issuance in
 `weather_forecast_snapshot`, never from `weather_forecast`, because a
 published nowcast may have lowered the percent there. It never writes the
@@ -141,6 +142,20 @@ or more.
 before any nowcast change, and a published percent goes to
 `weather_forecast` only. Scoring Spire against the station reads the
 snapshot, so the nowcast never leaks into the benchmark.
+
+Brier gate feed (`lib/samui-nowcast-calibration.ts`, migration
+`026_samui_nowcast_labels.sql`): each nowcast call first labels up to 12
+finished "clear" runs whose 2-hour dry window ended at least 30 minutes
+ago. The label is the Baan Ton Kluay gauge's rain in that window, from
+the daily counter (a counter drop starts a new count). Rain of 0.2 mm or
+more is a rain event. A window with fewer than 6 readings is marked
+labelled with no outcome. The model percent for a run is Spire's chance
+of any rain over its dry-called hours, 1 − Π(1 − p); the candidate is
+0%. Every nowcast loads the labelled runs of the current UTC month and
+passes them to `calibrationGate`, which still needs 30 runs and 5 rain
+events for that month and 700 hPa wind bin, and a lower Brier score
+than Spire, before a dry call may be published. The publish flag stays
+off until the owner turns it on.
 
 Rules in `lib/samui-nowcast.ts`:
 
