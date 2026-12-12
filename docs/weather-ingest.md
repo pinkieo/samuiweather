@@ -1,7 +1,7 @@
 # Spire forecast ingest (4× daily)
 
 Status: CANONICAL
-Document version: 8.0
+Document version: 9.0
 Last updated: 2026-12-12
 Last verified: NOT VERIFIED
 Owner: ProSeadure
@@ -210,3 +210,33 @@ purge keeps 180 days, long enough for one Northeast-monsoon season
 shorter window. Do not apply migration 025 to production or create the cron-job.org
 nowcast job (`npm run weather:cronjob-setup`) without the owner's go. Do
 not change the production cron or env to turn the publish flag on.
+
+## ECMWF benchmark and scoreboard
+
+After a successful Spire upsert, the ingest also stores ECMWF IFS 0.25°
+for the last 3 UTC days in `model_forecast_lead` (migration
+`027_model_forecast_lead.sql`), from the Open-Meteo previous-runs API
+(`lib/ecmwf-lead-ingest.ts`). Lead day N is the value from the run about
+N days before the valid hour (`<variable>_previous_dayN`); lead day 0 is
+the newest run. Only past valid hours are stored. A failed ECMWF call is
+logged on the cron JSON (`ecmwf`) and never fails the Spire ingest.
+History: `npx tsx scripts/ecmwf-backfill.ts 2026-08-01` (idempotent).
+
+ECMWF is a benchmark only. It does not change any forecast number shown
+on the dashboard, the board or Sammi. Credit: ECMWF open data
+(CC-BY-4.0) via Open-Meteo.
+
+`GET /api/forecast/scoreboard?from=&to=` (ICT days, default last 30, at
+most 120) and `npx tsx scripts/forecast-scoreboard.ts [from] [to]` score
+Spire and ECMWF the same way against Baan Ton Kluay
+(`lib/forecast-scoreboard.ts`), for lead days 1 to 3:
+
+- Spire lead day N for a valid hour is the newest raw snapshot issued at
+  least N×24 h before it. Rain in an hour is `precipitation_rate` times
+  the step to the next row of that issuance (capped at 6 h), the same
+  unit assumption as `/api/forecast/accuracy`.
+- Per ICT day: high, low, rain total, wet or dry (wet = 1 mm or more).
+  A day counts when the station has 700+ readings and the source covers
+  20+ of its hours.
+- Splits: all days, northeast monsoon (October to January), heavy-rain
+  days (station 20 mm or more).
