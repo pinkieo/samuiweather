@@ -1,6 +1,6 @@
 /**
  * Create or verify cron-job.org tasks for 4× daily Spire ingest + overview lock,
- * and the 10-minute radar nowcast.
+ * and the hourly radar nowcast.
  *
  * Prerequisites: CRON_SECRET, CRONJOB_ORG_API_KEY in .env.local
  * Usage: npm run weather:cronjob-setup
@@ -52,12 +52,13 @@ const JOBS = [
     timeout: 30,
   },
   {
-    // Every 10 minutes, offset from :05 (the ingest already runs the nowcast then).
+    // Hourly at :35, between the :05 ingests (which already run the nowcast).
+    // Kept light on the free public RainViewer feed.
     title: 'Samui radar nowcast',
     marker: '/api/cron/nowcast',
     path: '/api/cron/nowcast',
     hours: [-1],
-    minutes: [2, 12, 22, 32, 42, 52],
+    minutes: [35],
     timeout: 30,
   },
 ] as const;
