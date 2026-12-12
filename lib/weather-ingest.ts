@@ -15,6 +15,7 @@ import {
   withOpenMeteoSteering,
 } from '@/lib/open-meteo-steering';
 import { runSamuiNowcastAfterIngest } from '@/lib/samui-nowcast-run';
+import { nowcastInputsFromRows, publishedPopOverrides } from '@/lib/samui-nowcast-refresh';
 import {
   SAMUI_CENTER,
   computeSpirePointDataStats,
@@ -441,32 +442,26 @@ export async function runWeatherIngest(opts?: {
   }
 
   let nowcastSummary: WeatherIngestSummary['nowcast'] | undefined;
+  // Published nowcast percents go to weather_forecast only. The snapshot stays raw Spire.
+  let publishedPops = new Map<number, number>();
   try {
-    const nowMs = Date.now();
-    let nearestValues: Record<string, unknown> | null = null;
-    let nearestDt = Infinity;
-    const hours = staged.map(({ flat }) => {
-      const validMs = Date.parse(String(flat.valid_time_utc));
-      const dt = Math.abs(validMs - nowMs);
-      if (Number.isFinite(dt) && dt < nearestDt) {
-        nearestDt = dt;
-        const values = flat.values_json;
-        nearestValues = values && typeof values === 'object' ? (values as Record<string, unknown>) : null;
-      }
-      return {
-        validTimeUnix: Number.isFinite(validMs) ? Math.floor(validMs / 1000) : 0,
-        popPct:
+    const inputs = nowcastInputsFromRows(
+      staged.map(({ flat }) => ({
+        valid_time_utc: String(flat.valid_time_utc),
+        probability_of_precipitation_1hr:
           typeof flat.probability_of_precipitation_1hr === 'number'
             ? flat.probability_of_precipitation_1hr
             : null,
-      };
-    });
+        values_json: flat.values_json,
+      })),
+      Date.now(),
+    );
     const decision = await runSamuiNowcastAfterIngest({
       locationId,
       lat,
       lon,
-      hours,
-      spireValues: nearestValues,
+      hours: inputs.hours,
+      spireValues: inputs.nearestValues,
     });
     nowcastSummary = {
       state: decision.state,
@@ -477,15 +472,7 @@ export async function runWeatherIngest(opts?: {
       publish_lowering: decision.publishLowering,
       steering_levels: decision.steeringLevels,
     };
-    if (decision.publishLowering) {
-      const byValid = new Map(decision.hours.map((hour) => [hour.validTimeUnix, hour]));
-      for (const { flat } of staged) {
-        const validMs = Date.parse(String(flat.valid_time_utc));
-        const hour = byValid.get(Math.floor(validMs / 1000));
-        if (!hour || hour.publishedPopPct === hour.originalPopPct) continue;
-        flat.probability_of_precipitation_1hr = hour.publishedPopPct;
-      }
-    }
+    publishedPops = publishedPopOverrides(decision);
   } catch (err) {
     console.warn('[samui-nowcast] skipped', err instanceof Error ? err.message : err);
   }
@@ -493,7 +480,13 @@ export async function runWeatherIngest(opts?: {
   const payload: Record<string, unknown>[] = [];
   const snapshots: Record<string, unknown>[] = [];
   for (const { entry, flat } of staged) {
-    const row = coerceWholeFloats({ ...flat, updated_at: nowIso });
+    const validUnix = Math.floor(Date.parse(String(flat.valid_time_utc)) / 1000);
+    const published = publishedPops.get(validUnix);
+    const row = coerceWholeFloats({
+      ...flat,
+      ...(published != null ? { probability_of_precipitation_1hr: published } : {}),
+      updated_at: nowIso,
+    });
     payload.push(row);
     const values = flat.values_json as Record<string, unknown> | undefined;
     const pop = values?.probability_of_precipitation_1hr;

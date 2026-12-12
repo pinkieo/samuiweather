@@ -28,7 +28,8 @@ import {
 import { getSupabaseAdmin } from './supabase-admin';
 
 const MAPS_URL = 'https://api.rainviewer.com/public/weather-maps.json';
-const FRAMES_TO_FETCH = 4;
+/** 7 frames at 10-minute cadence = 60 minutes, so one missing tile still leaves a tracked span of 30+ minutes. */
+const FRAMES_TO_FETCH = 7;
 
 export type NowcastRunArgs = {
   nowUnix?: number;
@@ -126,7 +127,10 @@ async function persist(locationId: string, decision: NowcastDecision, scans: Rad
       kind: scan.kind,
       cells: scan.cells,
     }));
-    const { error: archiveError } = await sb.from('samui_radar_archive').insert(rows);
+    // Runs every 10 minutes overlap on most frames: keep the first copy of each frame.
+    const { error: archiveError } = await sb
+      .from('samui_radar_archive')
+      .upsert(rows, { onConflict: 'location_id,frame_time_utc,kind', ignoreDuplicates: true });
     if (archiveError) {
       console.warn(`[samui-nowcast] radar archive not stored (${archiveError.message}).`);
     }
