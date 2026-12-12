@@ -14,6 +14,7 @@ import {
   SAMUI_NOWCAST_PIN,
   SAMUI_NOWCAST_STALE_SEC,
   SAMUI_RADAR_ARCHIVE_RETENTION_DAYS,
+  utcMonth,
   type NowcastDecision,
   type RadarScan,
   type StationSample,
@@ -26,6 +27,7 @@ import {
   type RainViewerFrameRef,
 } from './samui-nowcast-radar';
 import { getSupabaseAdmin } from './supabase-admin';
+import { loadCalibrationSamples } from './samui-nowcast-calibration';
 
 const MAPS_URL = 'https://api.rainviewer.com/public/weather-maps.json';
 /** 7 frames at 10-minute cadence = 60 minutes, so one missing tile still leaves a tracked span of 30+ minutes. */
@@ -127,7 +129,7 @@ async function persist(locationId: string, decision: NowcastDecision, scans: Rad
       kind: scan.kind,
       cells: scan.cells,
     }));
-    // Overlapping runs (ingest at :05, refresh at :35) share frames: keep the first copy.
+    // Overlapping runs (ingest and 30-minute refresh) share frames: keep the first copy.
     const { error: archiveError } = await sb
       .from('samui_radar_archive')
       .upsert(rows, { onConflict: 'location_id,frame_time_utc,kind', ignoreDuplicates: true });
@@ -158,6 +160,11 @@ export async function runSamuiNowcastAfterIngest(args: NowcastRunArgs): Promise<
     ? openMeteo.wind500
     : readSpireLevelWind(args.spireValues, '500');
   const station = await loadStation(nowUnix).catch(() => null);
+  // Observed-rain samples for the Brier gate (labelled runs from this UTC month).
+  const sbForGate = getSupabaseAdmin();
+  const calibrationSamples = sbForGate
+    ? await loadCalibrationSamples(sbForGate, args.locationId, utcMonth(nowUnix)).catch(() => [])
+    : [];
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 6000);
   let decision: NowcastDecision;
@@ -177,6 +184,7 @@ export async function runSamuiNowcastAfterIngest(args: NowcastRunArgs): Promise<
         station,
         hours: args.hours,
         publishCalibratedLowering: publishFlagFromEnv(),
+          calibrationSamples,
       });
     } else {
       const latest = catalog.past[catalog.past.length - 1]!;
@@ -195,6 +203,7 @@ export async function runSamuiNowcastAfterIngest(args: NowcastRunArgs): Promise<
           station,
           hours: args.hours,
           publishCalibratedLowering: publishFlagFromEnv(),
+          calibrationSamples,
         });
       } else {
         const frames = catalog.past.slice(-FRAMES_TO_FETCH);
@@ -217,6 +226,7 @@ export async function runSamuiNowcastAfterIngest(args: NowcastRunArgs): Promise<
           station,
           hours: args.hours,
           publishCalibratedLowering: publishFlagFromEnv(),
+          calibrationSamples,
         });
       }
     }
@@ -233,6 +243,7 @@ export async function runSamuiNowcastAfterIngest(args: NowcastRunArgs): Promise<
       station,
       hours: args.hours,
       publishCalibratedLowering: publishFlagFromEnv(),
+          calibrationSamples,
     });
     decision = { ...decision, reason: `Radar fetch failed (${message}). Model forecast left unchanged.` };
   } finally {
