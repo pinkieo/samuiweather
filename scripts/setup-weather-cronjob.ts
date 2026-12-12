@@ -1,5 +1,6 @@
 /**
- * Create or verify cron-job.org tasks for 4× daily Spire ingest + overview lock.
+ * Create or verify cron-job.org tasks for 4× daily Spire ingest + overview lock,
+ * and the 10-minute radar nowcast.
  *
  * Prerequisites: CRON_SECRET, CRONJOB_ORG_API_KEY in .env.local
  * Usage: npm run weather:cronjob-setup
@@ -50,7 +51,38 @@ const JOBS = [
     minutes: [10],
     timeout: 30,
   },
+  {
+    // Every 10 minutes, offset from :05 (the ingest already runs the nowcast then).
+    title: 'Samui radar nowcast',
+    marker: '/api/cron/nowcast',
+    path: '/api/cron/nowcast',
+    hours: [-1],
+    minutes: [2, 12, 22, 32, 42, 52],
+    timeout: 30,
+  },
 ] as const;
+
+function sameSorted(actual: number[] | undefined, expected: readonly number[]): boolean {
+  if (!actual || actual.length !== expected.length) return false;
+  const a = [...actual].sort((x, y) => x - y);
+  const b = [...expected].sort((x, y) => x - y);
+  return b.every((n, i) => a[i] === n);
+}
+
+function scheduleMatches(schedule: CronSchedule | undefined, spec: (typeof JOBS)[number]): boolean {
+  if (spec.hours.length === 4) return ingestScheduleMatches(schedule, spec.minutes[0]);
+  return (
+    schedule?.timezone === 'Asia/Bangkok' &&
+    sameSorted(schedule.hours, spec.hours) &&
+    sameSorted(schedule.minutes, spec.minutes)
+  );
+}
+
+function describe(spec: (typeof JOBS)[number]): string {
+  if (spec.hours[0] === -1) return `every hour at :${spec.minutes.map((m) => String(m).padStart(2, '0')).join(', :')} ICT`;
+  const mm = String(spec.minutes[0]).padStart(2, '0');
+  return `00:${mm} / 06:${mm} / 12:${mm} / 18:${mm} ICT`;
+}
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const apiKey = process.env.CRONJOB_ORG_API_KEY?.trim();
@@ -109,7 +141,7 @@ async function ensureJob(spec: (typeof JOBS)[number], existing: CronJob[]) {
   if (found) {
     const detail = await api<JobResponse>('/jobs/' + found.jobId);
     const job = detail.job ?? found;
-    const matches = job.enabled !== false && ingestScheduleMatches(job.schedule, spec.minutes[0]);
+    const matches = job.enabled !== false && scheduleMatches(job.schedule, spec);
     console.log(
       `Already exists: ${spec.title} jobId=${found.jobId} enabled=${job.enabled} schedule=${matches ? 'ok' : 'stale'}`,
     );
@@ -118,8 +150,7 @@ async function ensureJob(spec: (typeof JOBS)[number], existing: CronJob[]) {
         method: 'PATCH',
         body: JSON.stringify({ job: { enabled: true, schedule } }),
       });
-      const mm = String(spec.minutes[0]).padStart(2, '0');
-      console.log(`Updated schedule to 00:${mm} / 06:${mm} / 12:${mm} / 18:${mm} ICT.`);
+      console.log(`Updated schedule to ${describe(spec)}.`);
     }
     return;
   }
@@ -138,8 +169,7 @@ async function ensureJob(spec: (typeof JOBS)[number], existing: CronJob[]) {
   });
   console.log(`Created ${spec.title}:`, created.jobId);
   console.log('Path:', spec.path);
-  const mm = String(spec.minutes[0]).padStart(2, '0');
-  console.log(`Schedule: 00:${mm} / 06:${mm} / 12:${mm} / 18:${mm} ICT`);
+  console.log(`Schedule: ${describe(spec)}`);
 }
 
 async function main() {

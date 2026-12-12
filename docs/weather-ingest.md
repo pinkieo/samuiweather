@@ -1,8 +1,8 @@
 # Spire forecast ingest (4× daily)
 
 Status: CANONICAL
-Document version: 5.0
-Last updated: 2026-11-16
+Document version: 6.0
+Last updated: 2026-12-12
 Last verified: NOT VERIFIED
 Owner: ProSeadure
 
@@ -20,6 +20,7 @@ deployed route.
 |---|---|---|
 | 00:05, 06:05, 12:05, 18:05 | Ingest | `GET /api/cron/weather-ingest?secret=` |
 | 00:10, 06:10, 12:10, 18:10 | Overview lock | `GET /api/cron/overview-lock?secret=` |
+| Every hour at :02, :12, :22, :32, :42, :52 | Radar nowcast | `GET /api/cron/nowcast?secret=` |
 
 Skip a second ingest if `weather_forecast.updated_at` is younger than 180
 minutes. `?force=1` bypasses the skip.
@@ -125,6 +126,22 @@ RainViewer `weather-maps.json` and unsmoothed Universal Blue tiles
 only from RainViewer’s published palette. A pixel that is not an exact
 palette color is not given a reflectivity.
 
+Between ingests, `GET /api/cron/nowcast` runs the same rules every 10
+minutes (`lib/samui-nowcast-refresh.ts`). It reads the model percents and
+steering wind from the newest Spire issuance in
+`weather_forecast_snapshot`, never from `weather_forecast`, because a
+published nowcast may have lowered the percent there. It never writes the
+snapshot. When publishing is allowed it updates
+`weather_forecast.probability_of_precipitation_1hr` for the affected
+hours only. Each run reads the last 7 RainViewer frames (about 60
+minutes), so one missing tile still leaves a tracked span of 30 minutes
+or more.
+
+`weather_forecast_snapshot` is raw Spire. The ingest builds the snapshot
+before any nowcast change, and a published percent goes to
+`weather_forecast` only. Scoring Spire against the station reads the
+snapshot, so the nowcast never leaks into the benchmark.
+
 Rules in `lib/samui-nowcast.ts`:
 
 - A scan older than 20 minutes is skipped. The model percents stay.
@@ -168,11 +185,13 @@ percent) is written to `samui_nowcast_run` when
 still logs the decision and returns it on the cron JSON. The cron
 response is not a substitute for that table.
 
-Cell summaries, not image bytes, go to `samui_radar_archive`. Nothing in
+Cell summaries, not image bytes, go to `samui_radar_archive`, one row
+per frame (unique on location, frame time and kind; repeats from
+overlapping 10-minute runs are ignored). Nothing in
 this repo, Vercel cron, or the cron-job.org setup scripts deleted radar
 frames at 30 days. RainViewer itself only serves about 2 hours. The new
 purge keeps 180 days, long enough for one Northeast-monsoon season
 (about October through February) plus margin, and it will not accept a
-shorter window. Do not apply migration 025 to production from the
-preview. Do not change the production cron or env to turn the publish
-flag on.
+shorter window. Do not apply migration 025 to production or create the cron-job.org
+nowcast job (`npm run weather:cronjob-setup`) without the owner's go. Do
+not change the production cron or env to turn the publish flag on.

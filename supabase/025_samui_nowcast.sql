@@ -24,6 +24,11 @@ create table if not exists public.samui_radar_archive (
 create index if not exists samui_radar_archive_frame_idx
   on public.samui_radar_archive (location_id, frame_time_utc desc);
 
+-- One row per radar frame. The nowcast runs every 10 minutes and re-reads
+-- about an hour of frames, so most frames arrive several times.
+create unique index if not exists samui_radar_archive_frame_uniq
+  on public.samui_radar_archive (location_id, frame_time_utc, kind);
+
 comment on table public.samui_radar_archive is
   'RainViewer cells sampled for Koh Samui. Kept 180 days so one NE-monsoon season survives. Not radar image bytes.';
 
