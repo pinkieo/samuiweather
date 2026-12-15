@@ -221,18 +221,28 @@ class Upsert(unittest.TestCase):
 
 
 class Source(unittest.TestCase):
-    def test_no_open_meteo_in_the_ingest_path(self):
-        with open(os.path.join(HERE, "..", "scripts", "ecmwf_lead.py")) as f:
-            src = f.read()
+    def read(self, *rel):
+        with open(os.path.join(HERE, "..", *rel)) as f:
+            return f.read()
+
+    def test_primary_path_has_no_open_meteo(self):
+        src = self.read("scripts", "ecmwf_lead.py")
         code = "\n".join(l for l in src.splitlines() if "Open-Meteo" not in l)
         self.assertNotIn("open-meteo.com", code.lower())
         self.assertTrue(E.HOSTS[0].startswith("https://storage.googleapis.com/ecmwf-open-data"))
-        with open(os.path.join(HERE, "..", "lib", "ecmwf-lead-ingest.ts")) as f:
-            lead = f.read().lower()
-        with open(os.path.join(HERE, "..", "lib", "weather-ingest.ts")) as f:
-            self.assertNotIn("ingestecmwfleads", f.read().lower())
+        lead = self.read("lib", "ecmwf-lead-ingest.ts").lower()
         self.assertNotIn("open-meteo.com", lead)
         self.assertNotIn("previous-runs", lead)
+
+    def test_backup_rows_use_their_own_model_so_keys_cannot_collide(self):
+        backup = self.read("lib", "ecmwf-openmeteo-backup.ts")
+        self.assertIn("OPENMETEO_BACKUP_MODEL = 'ecmwf_ifs025_openmeteo'", backup)
+        self.assertIn("OPENMETEO_BACKUP_PROVIDER = 'open-meteo'", backup)
+        self.assertNotEqual(E.MODEL, "ecmwf_ifs025_openmeteo")
+        # the scoreboard keeps reading the direct model only
+        sb = self.read("lib", "forecast-scoreboard.ts")
+        self.assertIn(".eq('model', ECMWF_MODEL)", sb)
+        self.assertNotIn("openmeteo", sb.lower())
 
 
 if __name__ == "__main__":

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  buildPreviousRunsUrl,
+  dateWindows,
+  OPENMETEO_BACKUP_MODEL,
+  OPENMETEO_BACKUP_PROVIDER,
+  parsePreviousRuns,
+} from '../lib/ecmwf-openmeteo-backup';
+import {
   ECMWF_GRID_CELL,
   ECMWF_LOCATION_ID,
   ECMWF_MAX_LEAD_DAY,
@@ -24,6 +31,61 @@ describe('ECMWF lead rows', () => {
     assert.equal(ECMWF_PROVIDER, 'ecmwf-open-data');
     assert.equal(ECMWF_MAX_LEAD_DAY, 7);
     assert.deepEqual(ECMWF_GRID_CELL, { lat: 9.5, lon: 100 });
+  });
+});
+
+describe('Open-Meteo backup rows (never mixed with the direct ECMWF rows)', () => {
+  it('has its own model value and provider, so the unique key cannot collide', () => {
+    assert.equal(OPENMETEO_BACKUP_MODEL, 'ecmwf_ifs025_openmeteo');
+    assert.equal(OPENMETEO_BACKUP_PROVIDER, 'open-meteo');
+    assert.notEqual(OPENMETEO_BACKUP_MODEL, ECMWF_MODEL);
+    assert.notEqual(OPENMETEO_BACKUP_PROVIDER, ECMWF_PROVIDER);
+  });
+
+  it('asks Open-Meteo for every variable at every lead day in GMT and m/s, raw (no elevation override)', () => {
+    const u = new URL(buildPreviousRunsUrl({ lat: 9.5, lon: 100, startDate: '2026-08-01', endDate: '2026-08-31', maxLeadDay: 2 }));
+    const hourly = u.searchParams.get('hourly')!.split(',');
+    assert.ok(hourly.includes('temperature_2m'));
+    assert.ok(hourly.includes('precipitation_previous_day2'));
+    assert.equal(hourly.length, 6 * 3);
+    assert.equal(u.searchParams.get('models'), 'ecmwf_ifs025');
+    assert.equal(u.searchParams.get('timezone'), 'GMT');
+    assert.equal(u.searchParams.get('wind_speed_unit'), 'ms');
+    assert.equal(u.searchParams.has('elevation'), false);
+  });
+
+  it('turns columns into backup-model rows, skipping future hours and empty leads', () => {
+    const payload = {
+      hourly: {
+        time: ['2026-12-01T00:00', '2026-12-01T01:00', '2026-12-30T00:00'],
+        temperature_2m: [27, 26.5, 25],
+        precipitation: [0, 1.2, 0],
+        temperature_2m_previous_day1: [27.4, null, 25],
+        precipitation_previous_day1: [0.1, null, 0],
+      },
+    };
+    const rows = parsePreviousRuns(payload, {
+      locationId: ECMWF_LOCATION_ID,
+      lat: 9.5,
+      lon: 100,
+      nowMs: Date.parse('2026-12-12T00:00:00Z'),
+      retrievedAtIso: '2026-12-12T00:00:00.000Z',
+      maxLeadDay: 1,
+    });
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every((x) => x.model === 'ecmwf_ifs025_openmeteo' && x.provider === 'open-meteo'));
+    assert.ok(rows.every((x) => x.model !== ECMWF_MODEL));
+    const r = rows.find((x) => x.lead_day === 1)!;
+    assert.equal(r.valid_time_utc, '2026-12-01T00:00:00.000Z');
+    assert.equal(r.temperature_c, 27.4);
+    assert.equal(r.wind_speed_ms, null);
+  });
+
+  it('splits long ranges into windows', () => {
+    assert.deepEqual(dateWindows('2026-08-01', '2026-09-05', 31), [
+      ['2026-08-01', '2026-08-31'],
+      ['2026-09-01', '2026-09-05'],
+    ]);
   });
 });
 

@@ -214,8 +214,8 @@ not change the production cron or env to turn the publish flag on.
 ## ECMWF benchmark and scoreboard
 
 ECMWF IFS 0.25° is stored by lead day in `model_forecast_lead` (migration
-`027_model_forecast_lead.sql`) as a benchmark for Spire. The Next.js ingest no longer
-touches it and Open-Meteo is not used for it. The rows come from
+`027_model_forecast_lead.sql`) as a benchmark for Spire. The Next.js ingest does not write the primary
+rows, and Open-Meteo is not the primary source (see the backup below). The primary rows come from
 `scripts/ecmwf_lead.py`, which reads ECMWF open data (HRES "oper", GRIB2) directly
 from the Google mirror `storage.googleapis.com/ecmwf-open-data` (byte-identical
 to data.ecmwf.int; AWS `ecmwf-forecasts` is only a fallback because it often answers
@@ -244,6 +244,31 @@ to data.ecmwf.int; AWS `ecmwf-forecasts` is only a fallback because it often ans
   stored as NULL there, never as 0.
 - Cloud cover and RH are clamped to 0–100 and wind and rain to ≥ 0
   (the cubic can overshoot).
+
+### Open-Meteo backup copy
+
+In case ECMWF open data fails, the Open-Meteo previous-runs API (same
+ECMWF IFS 0.25°, `models=ecmwf_ifs025`) is also stored in `model_forecast_lead`, as its own
+model value so it never collides with the direct rows (unique key is
+model, location, hour, lead day):
+
+| | model | provider |
+|---|---|---|
+| primary (direct, `scripts/ecmwf_lead.py`) | `ecmwf_ifs025` | `ecmwf-open-data` |
+| backup (Open-Meteo) | `ecmwf_ifs025_openmeteo` | `open-meteo` |
+
+The scoreboard reads only `ecmwf_ifs025`; the two are never mixed. The backup is
+written by the 4× Spire ingest (last 3 UTC days, `lib/ecmwf-openmeteo-backup.ts`; its
+result is `ecmwf_openmeteo_backup` on the cron JSON and never fails the Spire
+ingest) and for history by `npx tsx scripts/ecmwf-openmeteo-backfill.ts 2026-08-01`
+(idempotent). Lead day N is Open-Meteo's `<variable>_previous_dayN`; lead day 0 is the
+newest run.
+
+**Stored raw, with Open-Meteo's own lapse correction.** No `elevation` is sent,
+so Open-Meteo corrects temperature to its 419 m height: about −2.2 °C
+against the native cell used by the direct rows (humidity, wind, cloud and
+rain are not corrected). Compare the two sources only with that in mind.
+Credit: ECMWF open data (CC-BY-4.0) via Open-Meteo.
 
 ECMWF is a benchmark only. It does not change any forecast number shown
 on the dashboard, the board or Sammi. Credit: ECMWF open data

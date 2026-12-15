@@ -14,6 +14,7 @@ import {
   steeringBlockForValidTime,
   withOpenMeteoSteering,
 } from '@/lib/open-meteo-steering';
+import { ingestOpenMeteoBackup, recentWindow } from '@/lib/ecmwf-openmeteo-backup';
 import { runSamuiNowcastAfterIngest } from '@/lib/samui-nowcast-run';
 import { nowcastInputsFromRows, publishedPopOverrides } from '@/lib/samui-nowcast-refresh';
 import {
@@ -55,6 +56,8 @@ export type WeatherIngestSummary = {
     ok: boolean;
     reason?: string;
   };
+  /** Open-Meteo ECMWF copy, backup only (model_forecast_lead, model ecmwf_ifs025_openmeteo, last 3 UTC days). */
+  ecmwf_openmeteo_backup?: { ok: boolean; rows?: number; error?: string };
 };
 
 function pickNum(v: Record<string, unknown>, keys: string[]): number | null {
@@ -506,6 +509,23 @@ export async function runWeatherIngest(opts?: {
   });
   if (upErr) return { ok: false, error: `forecast upsert: ${upErr.message}` };
 
+  // Open-Meteo ECMWF copy, backup only (model ecmwf_ifs025_openmeteo). The primary ECMWF
+  // rows are written by scripts/ecmwf_lead.py. Never fails the Spire ingest.
+  let ecmwfBackupSummary: WeatherIngestSummary['ecmwf_openmeteo_backup'];
+  try {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 8000);
+    const res = await ingestOpenMeteoBackup(sb, { ...recentWindow(Date.now()), signal: ac.signal }).finally(() =>
+      clearTimeout(timer),
+    );
+    ecmwfBackupSummary = res.ok ? { ok: true, rows: res.rows } : { ok: false, error: res.error };
+    if (!res.ok) console.warn('[weather-ingest] ecmwf openmeteo backup', res.error);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Open-Meteo ECMWF backup request failed.';
+    ecmwfBackupSummary = { ok: false, error: detail };
+    console.warn('[weather-ingest] ecmwf openmeteo backup', detail);
+  }
+
   const summary: WeatherIngestSummary = {
     skipped: false,
     location_id: locationId,
@@ -518,6 +538,7 @@ export async function runWeatherIngest(opts?: {
     radar_status: radar.status,
     nowcast: nowcastSummary,
     steering_wind: steeringSummary,
+    ecmwf_openmeteo_backup: ecmwfBackupSummary,
   };
   return { ok: true, summary };
 }
