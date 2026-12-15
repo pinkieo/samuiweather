@@ -213,18 +213,41 @@ not change the production cron or env to turn the publish flag on.
 
 ## ECMWF benchmark and scoreboard
 
-After a successful Spire upsert, the ingest also stores ECMWF IFS 0.25°
-for the last 3 UTC days in `model_forecast_lead` (migration
-`027_model_forecast_lead.sql`), from the Open-Meteo previous-runs API
-(`lib/ecmwf-lead-ingest.ts`). Lead day N is the value from the run about
-N days before the valid hour (`<variable>_previous_dayN`); lead day 0 is
-the newest run. Only past valid hours are stored. A failed ECMWF call is
-logged on the cron JSON (`ecmwf`) and never fails the Spire ingest.
-History: `npx tsx scripts/ecmwf-backfill.ts 2026-08-01` (idempotent).
+ECMWF IFS 0.25° is stored by lead day in `model_forecast_lead` (migration
+`027_model_forecast_lead.sql`) as a benchmark for Spire. The Next.js ingest no longer
+touches it and Open-Meteo is not used for it. The rows come from
+`scripts/ecmwf_lead.py`, which reads ECMWF open data (HRES "oper", GRIB2) directly
+from the Google mirror `storage.googleapis.com/ecmwf-open-data` (byte-identical
+to data.ecmwf.int; AWS `ecmwf-forecasts` is only a fallback because it often answers
+503 SlowDown). Only the 7 messages per step that are needed are downloaded
+(byte ranges from the `.index` file) and only the value of the nearest 0.25° cell
+(9.5N 100.0E, stored on every row) is kept. Needs `pip install -r requirements-ecmwf-lead.txt`.
+
+- Daily job (idempotent upsert, last 3 UTC days, ~1 GB download, ~1 min):
+  `python3 scripts/ecmwf_lead.py --recent 3 --upsert` with `SUPABASE_URL` and
+  `SUPABASE_SERVICE_ROLE_KEY` in the environment.
+- History: `python3 scripts/ecmwf_lead.py --start 2026-08-01 --out-dir rows` (one
+  `rows-YYYY-MM-DD.jsonl` per day, resumable) and/or `--upsert`.
+- Lead day N for valid hour T = run floor6(T − 24N h) at its native steps
+  (3-hourly to 144 h, 6-hourly to 360 h), interpolated to the hour
+  (Catmull-Rom, gusts linear). Lead days 6 and 7 use the 00z/12z run
+  floor12(T − 24N h). Rain is the accumulation difference per native block
+  in mm/h, held over the hour ending T. Wind is the speed from u and v,
+  RH comes from 2 m temperature and dew point (Magnus), cloud cover is tcc.
+- **No lapse correction.** Values are the native cell (about 76 m), not
+  corrected to a height. Open-Meteo corrected temperature to 419 m
+  (about −2.2 °C against this cell) but not humidity; we store the cell
+  as the model gives it so temperature and RH stay consistent. Compared
+  with Open-Meteo `ecmwf_ifs025` on its grid cell (elevation off) the values
+  match to rounding at the native steps (see the PR for numbers).
+- Gust (10fg) is not published at steps 93–144 h and is zero at step 0:
+  stored as NULL there, never as 0.
+- Cloud cover and RH are clamped to 0–100 and wind and rain to ≥ 0
+  (the cubic can overshoot).
 
 ECMWF is a benchmark only. It does not change any forecast number shown
 on the dashboard, the board or Sammi. Credit: ECMWF open data
-(CC-BY-4.0) via Open-Meteo.
+(CC-BY-4.0).
 
 `GET /api/forecast/scoreboard?from=&to=` (ICT days, default last 30, at
 most 120) and `npx tsx scripts/forecast-scoreboard.ts [from] [to]` score

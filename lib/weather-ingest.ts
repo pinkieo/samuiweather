@@ -16,7 +16,6 @@ import {
 } from '@/lib/open-meteo-steering';
 import { runSamuiNowcastAfterIngest } from '@/lib/samui-nowcast-run';
 import { nowcastInputsFromRows, publishedPopOverrides } from '@/lib/samui-nowcast-refresh';
-import { ingestEcmwfLeads, recentWindow } from '@/lib/ecmwf-lead-ingest';
 import {
   SAMUI_CENTER,
   computeSpirePointDataStats,
@@ -56,8 +55,6 @@ export type WeatherIngestSummary = {
     ok: boolean;
     reason?: string;
   };
-  /** ECMWF benchmark rows stored this run (model_forecast_lead, last 3 UTC days). */
-  ecmwf?: { ok: boolean; rows?: number; error?: string };
 };
 
 function pickNum(v: Record<string, unknown>, keys: string[]): number | null {
@@ -509,22 +506,6 @@ export async function runWeatherIngest(opts?: {
   });
   if (upErr) return { ok: false, error: `forecast upsert: ${upErr.message}` };
 
-  // ECMWF benchmark for scoring. Never fails the Spire ingest.
-  let ecmwfSummary: WeatherIngestSummary['ecmwf'];
-  try {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 8000);
-    const res = await ingestEcmwfLeads(sb, { ...recentWindow(Date.now()), signal: ac.signal }).finally(() =>
-      clearTimeout(timer),
-    );
-    ecmwfSummary = res.ok ? { ok: true, rows: res.rows } : { ok: false, error: res.error };
-    if (!res.ok) console.warn('[weather-ingest] ecmwf', res.error);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : 'ECMWF request failed.';
-    ecmwfSummary = { ok: false, error: detail };
-    console.warn('[weather-ingest] ecmwf', detail);
-  }
-
   const summary: WeatherIngestSummary = {
     skipped: false,
     location_id: locationId,
@@ -537,7 +518,6 @@ export async function runWeatherIngest(opts?: {
     radar_status: radar.status,
     nowcast: nowcastSummary,
     steering_wind: steeringSummary,
-    ecmwf: ecmwfSummary,
   };
   return { ok: true, summary };
 }

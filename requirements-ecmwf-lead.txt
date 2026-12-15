@@ -1,0 +1,3 @@
+# scripts/ecmwf_lead.py: ECMWF open data GRIB2 reader
+eccodes>=2.38
+numpy

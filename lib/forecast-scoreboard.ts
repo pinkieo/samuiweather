@@ -5,7 +5,7 @@
  * 0.25° (`model_forecast_lead`). Each is scored the same way, per lead day:
  *
  * - Lead day N for a valid hour = the newest forecast issued at least N×24 h
- *   before that hour (Spire), or Open-Meteo `_previous_dayN` (ECMWF).
+ *   before that hour (Spire), or the ECMWF run floor6(valid − N×24 h) (ECMWF).
  * - Per ICT day: forecast high and low, rain total, wet or dry (wet = 1 mm or
  *   more), against the station's high, low and daily rain counter.
  * - A day counts only when the station has a full day and the source covers
@@ -328,7 +328,7 @@ export async function buildScoreboard(
     stationDays: stationDays.size,
     wetThresholdMm: SCOREBOARD_WET_MM,
     heavyThresholdMm: SCOREBOARD_HEAVY_MM,
-    credit: 'ECMWF data: ECMWF open data (CC-BY-4.0) via Open-Meteo.',
+    credit: 'ECMWF data: ECMWF open data (CC-BY-4.0).',
     rows,
   };
 }
