@@ -215,31 +215,35 @@ export function calculateBeachSunScore(
   row: SamuiWeatherForecastRow,
   context?: BeachSunScoreContext | null,
 ): BeachSunScoreResult {
-  const low = row.spireCloudLow ?? 0;
-  const mid = row.spireCloudMid ?? 0;
-  const high = row.spireCloudHigh ?? 0;
-  const total = row.cloudCover ?? 0;
-  const ceiling = row.cloudCeiling ?? row.sammi?.ceilingM ?? 99999;
-  const cape = row.cape ?? 0;
-  const pwat = row.pwat ?? 0;
-  const dcape = row.dcape ?? 0;
+  const low = finiteOrNull(row.spireCloudLow);
+  const mid = finiteOrNull(row.spireCloudMid);
+  const high = finiteOrNull(row.spireCloudHigh);
+  const total = finiteOrNull(row.cloudCover) ?? 0;
+  const ceiling = finiteOrNull(row.cloudCeiling) ?? finiteOrNull(row.sammi?.ceilingM);
+  const cape = finiteOrNull(row.cape);
+  const pwat = finiteOrNull(row.pwat);
+  const dcape = finiteOrNull(row.dcape);
   const precipRate = row.precipRate ?? 0;
   /** Spire first; else Sammi same-hour (view) when thunder bundle missing on the client row. */
   const cinRaw = pickCinJkg(row);
 
   let score = 100;
 
-  score -= low * 0.72;
-  score -= mid * 0.28;
-  score -= high * 0.09;
-  score -= Math.max(0, total - low - mid) * 0.12;
+  if (low != null || mid != null || high != null) {
+    if (low != null) score -= low * 0.72;
+    if (mid != null) score -= mid * 0.28;
+    if (high != null) score -= high * 0.09;
+    score -= Math.max(0, total - (low ?? 0) - (mid ?? 0)) * 0.12;
+  } else {
+    score -= total * 0.35;
+  }
 
-  if (ceiling < 1200) score -= 32;
-  if (ceiling < 600) score -= 25;
+  if (ceiling != null && ceiling < 1200) score -= 32;
+  if (ceiling != null && ceiling < 600) score -= 25;
 
   /* Samui tropical guide: CAPE>2000 + PWAT>55 = strongly unstable; DCAPE>800 = strong gusts */
-  if (cape > 2000 && pwat > 55) score -= 45;
-  if (dcape > 800) score -= 28;
+  if (cape != null && pwat != null && cape > 2000 && pwat > 55) score -= 45;
+  if (dcape != null && dcape > 800) score -= 28;
   if (precipRate > 0.4) score -= 35;
 
   /**
@@ -320,7 +324,19 @@ export function calculateBeachSunScore(
     feelsDelta,
   );
 
-  return { score, label, color, advice, lowCloud: low, ceiling, uvWarning };
+  return {
+    score,
+    label,
+    color,
+    advice,
+    lowCloud: low ?? 0,
+    ceiling: ceiling ?? 99999,
+    uvWarning,
+  };
+}
+
+function finiteOrNull(v: number | null | undefined): number | null {
+  return v != null && Number.isFinite(v) ? v : null;
 }
 
 function pickCinJkg(row: SamuiWeatherForecastRow): number | null {

@@ -1,8 +1,8 @@
 # Ecowitt station — Baan Ton Kluay
 
 Status: CANONICAL
-Document version: 3.0
-Last updated: 2026-10-31
+Document version: 3.1
+Last updated: 2026-12-23
 Last verified: 2026-09-13
 Owner: ProSeadure
 
@@ -174,7 +174,7 @@ API calls and does not replace `weather_forecast`.
 
 The snapshot stores UTC issuance/valid/retrieval times, deterministic lead
 hours, normalized fields, full `values_json`, and explicit source composition:
-Standard Point plus an Optimized Point probability overlay when present. It is
+Optimized Point when `SPIRE_SAMUI_SOURCE=opf` (default), otherwise Standard Point plus an Optimized Point probability overlay when present. It is
 not a pure OPF record. See
 `docs/research/weather-models/SAMUI_FORECAST_PROVENANCE.md`.
 

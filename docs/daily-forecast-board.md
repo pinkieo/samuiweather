@@ -1,8 +1,8 @@
 # Daily forecast board
 
 Status: CANONICAL
-Document version: 6.1
-Last updated: 2026-10-27
+Document version: 7.0
+Last updated: 2026-12-23
 Last verified: 2026-10-27
 Owner: ProSeadure
 
@@ -42,11 +42,13 @@ in the gutter says which of those applies.
 
 ## Data
 
-Today’s hours come from the same live Spire merge as `GET /api/weather`:
-point tiers, the optimized-point rain chance, and the OpenUV hourly
-index. The issued line is the newest Spire `issuance_time` on that
-merge. The hourly run is included even when the 15-day bundle already
-spans the horizon: that bundle can still be an older cycle. Stored
+Today’s hours come from the same Spire feed as `GET /api/weather`:
+default Koh Samui source is Optimized Point (`SPIRE_SAMUI_SOURCE=opf`),
+served from the ingest cache so the board does not spend Optimized
+Point quota on every render, plus the OpenUV hourly index. Rollback
+`SPIRE_SAMUI_SOURCE=standard` restores Standard Point tiers and the
+optimized-point rain chance. The issued line is the newest Spire
+`issuance_time` on that feed. Stored
 rows in `weather_forecast` (and `weather_history` when the hour has
 rolled off the rolling table) still fill any hour the live feed has
 already dropped, and they are the whole board when the live read fails

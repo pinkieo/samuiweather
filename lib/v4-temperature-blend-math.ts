@@ -145,6 +145,80 @@ export function isEcowittTempDayValid(obs: {
   );
 }
 
+export type SpireTempSource = 'opf' | 'standard';
+
+/** Standard Point issues 00Z/12Z; Optimized Point issues 05Z/17Z. */
+export function issuanceUtcHoursForSource(source: SpireTempSource): number[] {
+  return source === 'opf' ? [5, 17] : [0, 12];
+}
+
+export function issuanceUtcHour(iso: string): number | null {
+  const ms = parseUtcMs(iso);
+  if (ms === null) return null;
+  return new Date(ms).getUTCHours();
+}
+
+export function issuanceMatchesSource(iso: string, source: SpireTempSource): boolean {
+  const hour = issuanceUtcHour(iso);
+  if (hour === null) return false;
+  return issuanceUtcHoursForSource(source).includes(hour);
+}
+
+/**
+ * Day-ahead issuance timestamps to try for ICT day `targetDayIct`.
+ * Standard: previous UTC day 12Z.
+ * OPF: previous UTC day 17Z (00:00 ICT) and target UTC day 05Z (12:00 ICT).
+ */
+export function dayAheadIssuanceCandidates(
+  targetDayIct: string,
+  source: SpireTempSource,
+  addDaysYmd: (ymd: string, delta: number) => string,
+): string[] {
+  const prev = addDaysYmd(targetDayIct, -1);
+  if (source === 'opf') {
+    return [`${prev}T17:00:00.000Z`, `${prev}T17:00:00Z`, `${targetDayIct}T05:00:00.000Z`, `${targetDayIct}T05:00:00Z`];
+  }
+  return [`${prev}T12:00:00.000Z`, `${prev}T12:00:00Z`];
+}
+
+/**
+ * OPF night lows run ~1.05 °C cooler than Standard Point. Until OPF-trained
+ * samples exist, Spire high/low bias stays 0 so Standard-trained night-low
+ * correction is not applied to OPF.
+ */
+export function spireBiasesForLiveSource(args: {
+  source: SpireTempSource;
+  opfSamplesUsed: number;
+  standardBiases: V4TrailingBiases;
+  opfBiases: V4TrailingBiases;
+}): Pick<V4TrailingBiases, 'spireHiBiasC' | 'spireLoBiasC' | 'samplesUsed' | 'windowFrom' | 'windowTo'> {
+  if (args.source !== 'opf') {
+    return {
+      spireHiBiasC: args.standardBiases.spireHiBiasC,
+      spireLoBiasC: args.standardBiases.spireLoBiasC,
+      samplesUsed: args.standardBiases.samplesUsed,
+      windowFrom: args.standardBiases.windowFrom,
+      windowTo: args.standardBiases.windowTo,
+    };
+  }
+  if (args.opfSamplesUsed > 0) {
+    return {
+      spireHiBiasC: args.opfBiases.spireHiBiasC,
+      spireLoBiasC: args.opfBiases.spireLoBiasC,
+      samplesUsed: args.opfBiases.samplesUsed,
+      windowFrom: args.opfBiases.windowFrom,
+      windowTo: args.opfBiases.windowTo,
+    };
+  }
+  return {
+    spireHiBiasC: 0,
+    spireLoBiasC: 0,
+    samplesUsed: 0,
+    windowFrom: null,
+    windowTo: null,
+  };
+}
+
 export function computeTrailingBiases(
   pairs: HistoricalTempPair[],
   beforeDateIct: string,

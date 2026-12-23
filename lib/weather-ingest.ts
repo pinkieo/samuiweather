@@ -21,8 +21,19 @@ import {
   SAMUI_CENTER,
   computeSpirePointDataStats,
   fetchSpireMergedRawAt,
+  newestIssuanceTimeUtc,
 } from '@/lib/spire';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
+import { isSamuiOpfPrimarySource } from '@/lib/spire-samui-source';
+import {
+  OPF_SOURCE_PRODUCT,
+  OPF_TIME_BUNDLE,
+  STANDARD_SOURCE_PRODUCT,
+  normalizeOpfForecastRows,
+  normalizeOpfValues,
+  opfBundlesFromEnv,
+} from '@/lib/spire-opf';
+import { rememberOpfForecast } from '@/lib/spire-opf-cache';
 
 export const DEFAULT_WEATHER_LOCATION_ID = 'samui_opf_hybrid';
 /** Skip a second Spire pull inside the same 6-hour slot. */
@@ -84,9 +95,9 @@ function pickProbPct(v: Record<string, unknown>, keys: string[]): number | null 
   return normalizeProbPercent(x);
 }
 
-function pctCloud(v: Record<string, unknown>, keys: string[]): number {
+function pctCloud(v: Record<string, unknown>, keys: string[]): number | null {
   const x = pickNum(v, keys);
-  if (x == null) return 0;
+  if (x == null) return null;
   if (x >= 0 && x <= 1) return x * 100;
   return Math.max(0, Math.min(100, x));
 }
@@ -112,7 +123,11 @@ function toIctLabel(isoUtc: string): string {
 function beachScore(values: Record<string, unknown>, airC: number | null, radarRain: boolean): number {
   let s = 10;
   const low = pctCloud(values, ['low_cloud_cover', 'cloud_cover_low', 'low_level_cloud_cover']);
-  s -= (low / 100) * 2.5;
+  if (low != null) s -= (low / 100) * 2.5;
+  else {
+    const total = pctCloud(values, ['total_cloud_cover', 'cloud_cover']);
+    if (total != null) s -= (total / 100) * 1.2;
+  }
   const thunder = pickProbPct(values, ['probability_of_thunderstorm']);
   if (thunder != null && thunder > 20) s -= 1.75;
   const ceiling = pickNum(values, [
@@ -175,7 +190,8 @@ export function flattenForDb(
   };
   const vt = row.times?.valid_time;
   if (!vt) return null;
-  const v = row.values && typeof row.values === 'object' ? row.values : {};
+  const rawValues = row.values && typeof row.values === 'object' ? row.values : {};
+  const v = isSamuiOpfPrimarySource() ? normalizeOpfValues(rawValues) : rawValues;
   const airC = kToC(pickNum(v, ['air_temperature']));
   const issuance = row.times?.issuance_time ? isoUtc(row.times.issuance_time) : null;
   return {
@@ -215,7 +231,11 @@ export function flattenForDb(
     probability_of_precipitation_24hr: pickProbPct(v, ['probability_of_precipitation_24hr']),
     probability_of_thunderstorm: pickProbPct(v, ['probability_of_thunderstorm']),
     probability_of_fog: pickProbPct(v, ['probability_of_fog', 'fog_probability']),
-    precipitation_rate: pickNum(v, ['precipitation_rate']),
+    precipitation_rate: pickNum(v, [
+      'precipitation_rate',
+      'precipitation_amount_1hr',
+      'precip',
+    ]),
     relative_humidity: pickNum(v, ['relative_humidity']),
     uv_index: uvIndexFromSpireValues(v),
     values_json: v,
@@ -290,10 +310,28 @@ function buildSnapshotRow(
     const n = parseInt(fhRaw, 10);
     if (Number.isFinite(n)) opfHours = Math.min(120, Math.max(24, n));
   }
+  const opfPrimary = isSamuiOpfPrimarySource();
   return {
     source_provider: 'spire',
-    source_product: 'standard_point_plus_optimized_point_probability_overlay',
-    source_composition: {
+    source_product: opfPrimary ? OPF_SOURCE_PRODUCT : STANDARD_SOURCE_PRODUCT,
+    source_composition: opfPrimary
+      ? {
+          optimized_point: {
+            endpoint: '/forecast/point/optimized',
+            location: process.env.SPIRE_OPF_LOCATION?.trim() || 'custom:PR_W1XNKK0',
+            bundles_requested: opfBundlesFromEnv(),
+            time_bundle: OPF_TIME_BUNDLE,
+            product: process.env.SPIRE_FORECAST_PRODUCT?.trim() || null,
+            unit_system: process.env.SPIRE_FORECAST_UNIT_SYSTEM?.trim() || null,
+          },
+          open_meteo_pressure_level_wind: (() => {
+            const values = flat.values_json;
+            if (!values || typeof values !== 'object') return null;
+            const block = (values as Record<string, unknown>).open_meteo_steering;
+            return block ?? null;
+          })(),
+        }
+      : {
       standard_point: {
         endpoint: '/forecast/point',
         bundles_requested: spireBundleChain(),
@@ -406,6 +444,10 @@ export async function runWeatherIngest(opts?: {
   let merged: unknown[];
   try {
     merged = await fetchSpireMergedRawAt(lat, lon, opts?.signal);
+    if (isSamuiOpfPrimarySource()) {
+      merged = normalizeOpfForecastRows(merged);
+      rememberOpfForecast(merged, newestIssuanceTimeUtc(merged));
+    }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -495,7 +537,8 @@ export async function runWeatherIngest(opts?: {
     const pop = values?.probability_of_precipitation_1hr;
     const thunder = values?.probability_of_thunderstorm;
     const fog = values?.probability_of_fog;
-    const opfApplied = pop != null || thunder != null || fog != null;
+    const opfApplied =
+      isSamuiOpfPrimarySource() || pop != null || thunder != null || fog != null;
     snapshots.push(buildSnapshotRow(locationId, lat, lon, entry, flat, retrievedAt, opfApplied));
   }
 

@@ -101,13 +101,19 @@ def normalize_time_key(iso: str) -> str:
         return iso
 
 
+def samui_source_from_env() -> str:
+    raw = (os.environ.get("SPIRE_SAMUI_SOURCE") or "").strip().lower()
+    return "standard" if raw == "standard" else "opf"
+
+
 def fetch_opf_basic(token: str) -> Dict[str, Any]:
     params = {
         "location": OPF_LOCATION,
         "bundles": "basic",
-        "time_bundle": "hourly",
-        "forecast_hours": "72",
+        "time_bundle": "all" if samui_source_from_env() == "opf" else "hourly",
     }
+    if samui_source_from_env() != "opf":
+        params["forecast_hours"] = "72"
     url = f"{SPIRE_BASE}/forecast/point/optimized"
     r = requests.get(
         url,
@@ -372,8 +378,11 @@ def main() -> int:
 
     print("Fetching OPF (optimized, basic)…")
     opf = fetch_opf_basic(token)
-    print("Fetching standard point (clouds + thunderstorm)…")
-    std = fetch_standard_clouds_thunder(token)
+    if samui_source_from_env() == "opf":
+        std = {"data": []}
+    else:
+        print("Fetching standard point (clouds + thunderstorm)…")
+        std = fetch_standard_clouds_thunder(token)
 
     merged = merge_forecasts(opf, std)
     print(f"Merged rows: {len(merged)}")

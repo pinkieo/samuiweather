@@ -11,6 +11,16 @@ import {
   extractSpireCloudLayerInputs,
 } from './spire-cloud-cover';
 import { combinedSignal } from './promise-timeout';
+import { isSamuiOpfPrimarySource } from './spire-samui-source';
+import {
+  OPF_TIME_BUNDLE,
+  normalizeOpfForecastRows,
+  opfBundlesFromEnv,
+} from './spire-opf';
+import {
+  loadCachedSamuiOpfForecast,
+  rememberOpfForecast,
+} from './spire-opf-cache';
 
 export const SPIRE_API_BASE = 'https://api.wx.spire.com';
 
@@ -285,6 +295,8 @@ export interface SamuiWeatherForecastRow {
    */
   cloudCover: number;
   pop: number;
+  /** Hourly thunder probability 0–100 when Spire/OPF supplies it. */
+  thunderProb?: number | null;
   /** Raw Spire `total_cloud_cover` (full column) when present — for debug / comparison. */
   spireCloudTotal?: number | null;
   /** Only with Spire `clouds` bundle (or future fields). */
@@ -352,7 +364,7 @@ type SpirePointRow = {
   values?: Record<string, number | undefined>;
 };
 
-function mapSpirePointRow(entry: unknown): Omit<
+export function mapSpirePointRow(entry: unknown): Omit<
   SamuiWeatherForecastRow,
   'aqi' | 'aqiStatus' | 'station'
 > {
@@ -391,10 +403,19 @@ function mapSpirePointRow(entry: unknown): Omit<
   const cloudCeiling =
     pickFirstNumber(vr, [
       'cloud_ceiling',
+      'ceiling',
       'ceiling_height',
       'height_of_cloud_base_above_ground_level',
       'cloud_base_height',
     ]) ?? null;
+
+  const thunderRaw = pickFirstNumber(vr, ['probability_of_thunderstorm']);
+  const thunderProb =
+    thunderRaw == null
+      ? null
+      : thunderRaw <= 1 && thunderRaw > 0
+        ? Math.round(thunderRaw * 100)
+        : Number(thunderRaw);
 
   const cape =
     pickFirstNumber(vr, [
@@ -433,11 +454,19 @@ function mapSpirePointRow(entry: unknown): Omit<
     windGust: convertSpireValue(Number(v.wind_gust ?? 0), 'wind'),
     windDir: Number(v.wind_direction ?? 0),
     precip: Number(
-      pickFirstNumber(vr, ['precipitation_amount', 'precipitation_amount_1hr']) ?? 0,
+      pickFirstNumber(vr, [
+        'precipitation_amount',
+        'precipitation_amount_1hr',
+        'precip',
+      ]) ?? 0,
     ),
     humidity: Number(v.relative_humidity ?? 0),
     precipRate: Number(
-      pickFirstNumber(vr, ['precipitation_rate', 'precipitation_amount_1hr']) ?? 0,
+      pickFirstNumber(vr, [
+        'precipitation_rate',
+        'precipitation_amount_1hr',
+        'precip',
+      ]) ?? 0,
     ),
     cloudCover,
     spireCloudTotal: totalRaw,
@@ -450,6 +479,7 @@ function mapSpirePointRow(entry: unknown): Omit<
     dcape,
     cin,
     pop: popRaw <= 1 && popRaw > 0 ? Math.round(popRaw * 100) : Number(popRaw),
+    thunderProb,
     uvIndex: uv,
     pm25,
   };
@@ -880,10 +910,43 @@ function overlayOpfProbabilitiesOnRows(base: unknown[], opf: unknown[]): void {
 }
 
 /**
- * Spire + WAQI: combined Point `hourly,3_hourly,6_hourly_15day` or tier merge; parallel OPF (~72h,
- * bundles `basic,thunderstorm` then `basic`) overwrites probabilities only on the Samui point
- * ({@link isSamuiOpfOverlayPoint}). Sammi reliability in SQL: high ≤48h, medium ≤120h, low >120h
- * vs `issuance_time_utc` (`sammi_forecast` view).
+ * Full Optimized Point payload for the Samui garden site.
+ * `time_bundle=all` returns hourly rows out to ~15 days (361 steps in the lab check).
+ */
+async function fetchOpfFullForecast(
+  token: string,
+  spireFetchSignal: () => AbortSignal,
+  pointOptions: () => { product?: string; unitSystem?: string },
+): Promise<unknown[]> {
+  const opfLoc = getSpireOpfLocationFromEnv();
+  for (const bundles of opfBundlesFromEnv()) {
+    const url = buildForecastOptimizedPointUrl(opfLoc, bundles, {
+      timeBundle: OPF_TIME_BUNDLE,
+      ...pointOptions(),
+    });
+    try {
+      const res = await fetch(url, {
+        headers: { 'spire-api-key': token },
+        signal: spireFetchSignal(),
+        cache: 'no-store',
+      });
+      if (!res.ok) continue;
+      const json = (await res.json().catch(() => ({}))) as { data?: unknown[] };
+      if (Array.isArray(json.data) && json.data.length > 0) {
+        return normalizeOpfForecastRows(json.data);
+      }
+    } catch (e) {
+      console.warn('[Spire] OPF full forecast fetch failed:', e);
+    }
+  }
+  return [];
+}
+
+/**
+ * Spire raw rows for a lat/lon.
+ * Samui + `SPIRE_SAMUI_SOURCE=opf` (default): Optimized Point only.
+ * Samui + `standard`: Standard Point merge + OPF probability overlay.
+ * Other points (Krabi): Standard Point only.
  */
 export async function fetchSpireMergedRawAt(
   lat: number,
@@ -893,6 +956,25 @@ export async function fetchSpireMergedRawAt(
   const token = getSpireApiToken();
   if (!token) {
     throw new Error('SPIRE_API_TOKEN is missing');
+  }
+
+  if (isSamuiOpfOverlayPoint(lat, lon) && isSamuiOpfPrimarySource()) {
+    const rows = await fetchOpfFullForecast(
+      token,
+      () => combinedSignal(signal, 25000),
+      () => {
+        const product = process.env.SPIRE_FORECAST_PRODUCT?.trim();
+        const unitSystem = process.env.SPIRE_FORECAST_UNIT_SYSTEM?.trim();
+        return {
+          product: product || undefined,
+          unitSystem: unitSystem || undefined,
+        };
+      },
+    );
+    if (rows.length === 0) {
+      throw new Error('Spire: no Optimized Point forecast data');
+    }
+    return rows;
   }
 
   const spireFetchSignal = () => combinedSignal(signal, 25000);
@@ -1082,8 +1164,21 @@ export async function getForecastFeedAt(
       });
   };
 
+  const useOpfCache =
+    isSamuiOpfOverlayPoint(lat, lon) && isSamuiOpfPrimarySource();
+
+  const loadRaw = async (): Promise<unknown[]> => {
+    if (useOpfCache) {
+      const cached = await loadCachedSamuiOpfForecast();
+      if (cached?.rows.length) return cached.rows;
+    }
+    const live = await fetchSpireMergedRawAt(lat, lon, signal);
+    if (useOpfCache) rememberOpfForecast(live, newestIssuanceTimeUtc(live));
+    return live;
+  };
+
   const [rows, waqiJson, uvForecastJson] = await Promise.all([
-    fetchSpireMergedRawAt(lat, lon, signal),
+    loadRaw(),
     fetchWaqi(),
     fetchUvForecast(),
   ]);
