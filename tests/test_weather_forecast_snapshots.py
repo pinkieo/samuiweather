@@ -51,12 +51,20 @@ class ForecastSnapshotTests(unittest.TestCase):
                 "values_json": {"probability_of_thunderstorm": 0.2},
             },
         }
-        first = engine.build_forecast_snapshot_row(
-            "samui_opf_hybrid", 9.5127, 100.0137, source, "2026-08-07T06:01:00Z", True
-        )
-        replay = engine.build_forecast_snapshot_row(
-            "samui_opf_hybrid", 9.5127, 100.0137, source, "2026-08-07T07:01:00Z", True
-        )
+        previous = os.environ.get("SPIRE_SAMUI_SOURCE")
+        os.environ["SPIRE_SAMUI_SOURCE"] = "standard"
+        try:
+            first = engine.build_forecast_snapshot_row(
+                "samui_opf_hybrid", 9.5127, 100.0137, source, "2026-08-07T06:01:00Z", True
+            )
+            replay = engine.build_forecast_snapshot_row(
+                "samui_opf_hybrid", 9.5127, 100.0137, source, "2026-08-07T07:01:00Z", True
+            )
+        finally:
+            if previous is None:
+                os.environ.pop("SPIRE_SAMUI_SOURCE", None)
+            else:
+                os.environ["SPIRE_SAMUI_SOURCE"] = previous
         self.assertEqual(first["snapshot_hash"], replay["snapshot_hash"])
         self.assertEqual(
             first["source_product"],

@@ -1,8 +1,8 @@
 # Sammi AI - Project skills & architecture (V2)
 
 Status: CANONICAL
-Document version: 20.0
-Last updated: 2026-12-12
+Document version: 21.0
+Last updated: 2026-12-23
 Last verified: NOT VERIFIED
 Owner: ProSeadure
 
@@ -27,6 +27,7 @@ Sammi keeps a clear split between what is happening *now* and what will *happen*
 - **Goal:** All future conditions on the dashboard, chat answers about tomorrow / next week.
 - **Data:** Wind, maritime, rain chance, temperature.
 - **Policy:** Do **not** use OpenWeather for forecasts. Spire (satellite) only.
+- **Koh Samui source:** `SPIRE_SAMUI_SOURCE=opf` (default) uses Optimized Point `custom:PR_W1XNKK0` (`/forecast/point/optimized`, `time_bundle=all`, garden site 9.559 N, 100.031 E) as the full forecast. `SPIRE_SAMUI_SOURCE=standard` rolls back to Standard Point at 9.5127 N, 100.0137 E plus the Optimized Point rain/thunder/fog overlay. Krabi stays on Standard Point. Live `/api/weather` and related routes read the ingest cache (memory TTL, then fresh `weather_forecast`) so Optimized Point stays under its 200 calls/day quota. Contract: `docs/weather-ingest.md`.
 - **Benchmarks:** ECMWF IFS is stored by lead day (`model_forecast_lead`) and scored against Spire and Baan Ton Kluay (`/api/forecast/scoreboard`). Benchmark only: it does not change forecast numbers. Contract: `docs/weather-ingest.md`.
 - **Radar nowcast:** after each successful 4× ICT ingest, and every 30 minutes via `GET /api/cron/nowcast`, RainViewer cells may call the next 2 hours dry or attach an ETA window. The published hourly percent stays the Spire value until `NOWCAST_PUBLISH_CALIBRATED_LOWERING=1` and a Brier gate passes; the gate is fed by finished dry calls labelled with Ecowitt gauge rain. RainViewer is an internal check on Spire, not a guest radar picture. Steering wind is Open-Meteo 700 hPa (then 850 and 500 hPa) stored on the forecast row in km/h. Ecowitt wind does not steer cells. The Spire snapshot table stays raw; a published percent only changes `weather_forecast`. Contract: `docs/weather-ingest.md`.
 
@@ -42,7 +43,7 @@ Sammi keeps a clear split between what is happening *now* and what will *happen*
 - Live: `GET /api/ecowitt/latest`. Day archive: `GET /api/ecowitt/daily?date=YYYY-MM-DD` (ICT). Forecast skill vs that day: `GET /api/forecast/accuracy?date=YYYY-MM-DD`. Trend: `GET /api/forecast/accuracy/trend`.
 - **4× daily OPF overview:** dashboard **Today's 4 checks**, `GET /overview`, `GET|POST /api/forecast/overview`. Table `daily_forecast_slot_lock`. Contract: `docs/forecast-overview.md`.
 - Forecast hours on the dashboard and in Sammi stay Spire (Samui 1-hour chance when that hour has one). The station is the Now block only: temperature, rain falling or not, and wind. It is not blended into a forecast hour. The private now-cast is not blended into a forecast hour.
-- **Daily forecast board** (`/board/today`, 1280×720): guest still for the 06:00 capture at `https://www.samuiweather.com/board/today`. Today’s card wording and the hourly strip use the same live Spire merge as `GET /api/weather` (optimized-point rain chance and OpenUV index), laid over stored hours the live feed has already dropped. The issued line is that merge’s newest `issuance_time`, including the hourly run when the 15-day bundle is an older cycle. An open display re-reads the server render every 5 minutes. `/api/forecast/hybrid` is not a route and is not called. The daypart cards do not draw mini island maps or a regional rain caption, and this page does not request separate coast rain rates for them. Not live radar. Temperatures on this page may be shifted by recent hour-of-day bias versus Baan Ton Kluay. That shift is not a copy of the live reading, and it does not apply to the dashboard or Sammi. Contract: `docs/daily-forecast-board.md`.
+- **Daily forecast board** (`/board/today`, 1280×720): guest still for the 06:00 capture at `https://www.samuiweather.com/board/today`. Today’s card wording and the hourly strip use the same Spire feed as `GET /api/weather` (Optimized Point by default, OpenUV index), laid over stored hours the live feed has already dropped. The issued line is that feed’s newest `issuance_time`. An open display re-reads the server render every 5 minutes. `/api/forecast/hybrid` is not a route and is not called. The daypart cards do not draw mini island maps or a regional rain caption, and this page does not request separate coast rain rates for them. Not live radar. Temperatures on this page may be shifted by recent hour-of-day bias versus Baan Ton Kluay. That shift is not a copy of the live reading, and it does not apply to the dashboard or Sammi. Contract: `docs/daily-forecast-board.md`.
 
 ## Tech stack
 | Component | Technology |

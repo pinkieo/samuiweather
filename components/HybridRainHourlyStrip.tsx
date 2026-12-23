@@ -562,7 +562,11 @@ export default function HybridRainHourlyStrip({
             : formatHourTooltip(b.hourStartUtc);
           const drawerTip = richBarTooltipDrawer(bar, b.hourStartUtc, forecastRow);
           const mapTip = mapBarTooltipLines(b.hourStartUtc, forecastRow);
-          const stormy = !isMap && (bar.forecast?.cape ?? 0) > 2000;
+          const stormy =
+            !isMap &&
+            bar.forecast?.cape != null &&
+            Number.isFinite(bar.forecast.cape) &&
+            bar.forecast.cape > 2000;
 
           return (
             <div

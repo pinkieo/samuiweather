@@ -1,8 +1,8 @@
 # 4× daily Spire OPF overview
 
 Status: CANONICAL
-Document version: 3.0
-Last updated: 2026-10-31
+Document version: 4.0
+Last updated: 2026-12-23
 Last verified: NOT VERIFIED
 Owner: ProSeadure
 
@@ -17,7 +17,7 @@ Locked weather overview for Koh Samui: four ICT issuances per day, compared to t
 | 12:00 | Midday update | 12:00–18:00 |
 | 18:00 | Evening update | 18:00–00:00 |
 
-Each slot **locks** one Spire issuance (Standard Point + OPF probability overlay) already stored in `weather_forecast_snapshot`. It does not replace that table.
+Each slot **locks** one Spire issuance already stored in `weather_forecast_snapshot`. With `SPIRE_SAMUI_SOURCE=opf` (default) that issuance is Optimized Point (`custom:PR_W1XNKK0`, 05Z/17Z). With `standard` it is Standard Point plus the OPF probability overlay. The lock does not replace the snapshot table.
 
 ## Reads / locks
 
@@ -34,9 +34,9 @@ minutes after forecast ingest. See `docs/weather-ingest.md`. LENOVOX13
 ## Scoring
 
 - Window = slot start → next slot (6 h ICT).
-- Temp: station mean vs issuance mean (Standard Point).
+- Temp: station mean vs issuance mean (Optimized Point when `SPIRE_SAMUI_SOURCE=opf`, otherwise Standard Point).
 - Rain: station rain from the daily counter (`rainCounterDelta` → `rainDayTotalMm` in `lib/ecowitt-data.ts`) + max rate vs **uncalibrated** sum of Spire hourly rain rate and OPF chance of rain. No wet/dry yes-no. The station total is the sum of counter increases. A drop counts as a reset. A drop in the first two hours after 00:00 ICT is the late daily reset: readings before that drop are ignored, so the previous day's total is not carried into the new day. Do not use max counter minus the first reading.
-- Thunder / fog: OPF only; station does not observe thunder.
+- Thunder / fog: OPF probabilities; station does not observe thunder.
 
 ## Store
 
@@ -46,7 +46,7 @@ minutes after forecast ingest. See `docs/weather-ingest.md`. LENOVOX13
 
 ## Product rules
 
-- Spire is the branded forecast. OPF supplies chance of rain / thunder / fog (~72 h). Temps and wind stay Standard Point.
+- Spire is the branded forecast. Default Samui source is full Optimized Point (temps, wind, rain chance, thunder, fog, 15-day hourly). `SPIRE_SAMUI_SOURCE=standard` restores Standard Point temps/wind with the OPF probability overlay.
 - Ecowitt is ground truth. Never overwrite observations with the model.
 - Accuracy logs **raw** numbers: temp error, station rain from the daily counter (sum of increases, late-reset safe), station `rainRateMaxMmh`, forecast hourly-rate sum, mean/max chance of rain. **No invented wet/dry yes-no.**
 - Thunder is forecast-only; the backyard station does not observe it.

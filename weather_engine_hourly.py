@@ -27,7 +27,8 @@ Optional:
   SAMUI_LAT / SAMUI_LON
   DRY_RUN=1              (no Supabase writes)
   TEST_15DAY_SEA=1       (only Spire tier test: Singapore sea 1.25°N 103.80°E; no DB writes)
-  SPIRE_OPF_ENABLED=0    (skip /forecast/point/optimized probability overlay)
+  SPIRE_SAMUI_SOURCE     (opf|standard; default opf — full Optimized Point for Samui)
+  SPIRE_OPF_ENABLED=0    (skip /forecast/point/optimized probability overlay in standard mode)
   SPIRE_OPF_LOCATION     (default: custom:PR_W1XNKK0; else SPIRE_OPTIMIZED_POINT_LOCATION)
   SPIRE_OPF_FORECAST_HOURS (default 72) · SPIRE_OPF_BUNDLES (else basic,thunderstorm → basic)
 
@@ -303,6 +304,87 @@ def as_probability_percent(x: Optional[float]) -> float:
     if x is None:
         return 0.0
     return normalize_prob_percent(x)
+
+
+def samui_source_from_env() -> str:
+    """`opf` (default) uses Optimized Point as the full Samui forecast."""
+    raw = (os.environ.get("SPIRE_SAMUI_SOURCE") or "").strip().lower()
+    if raw == "standard":
+        return "standard"
+    return "opf"
+
+
+def normalize_opf_values(values: Dict[str, Any]) -> Dict[str, Any]:
+    """Map OPF `ceiling` / `precipitation_amount_1hr`; never invent missing CAPE or cloud layers."""
+    out = dict(values)
+    ceiling = pick_num(
+        out,
+        (
+            "cloud_ceiling",
+            "ceiling",
+            "ceiling_height",
+            "height_of_cloud_base_above_ground_level",
+            "cloud_base_height",
+        ),
+    )
+    if ceiling is not None:
+        out["cloud_ceiling"] = ceiling
+        if out.get("ceiling") is None:
+            out["ceiling"] = ceiling
+    hourly = pick_num(out, ("precipitation_amount_1hr",))
+    if hourly is not None:
+        out["precipitation_amount_1hr"] = hourly
+        if pick_num(out, ("precipitation_rate",)) is None:
+            out["precipitation_rate"] = hourly
+        if pick_num(out, ("precipitation_amount",)) is None:
+            out["precip"] = hourly
+    return out
+
+
+def fetch_opf_full_forecast(token: str, location: str) -> List[Dict[str, Any]]:
+    """GET /forecast/point/optimized with time_bundle=all (~15-day hourly OPF)."""
+    env_b = (os.environ.get("SPIRE_OPF_BUNDLES") or "").strip()
+    bundle_chain = [b for b in (env_b, "basic", "basic,thunderstorm") if b]
+    seen: set[str] = set()
+    prod = (os.environ.get("SPIRE_FORECAST_PRODUCT") or "").strip()
+    units = (os.environ.get("SPIRE_FORECAST_UNIT_SYSTEM") or "").strip()
+    for bundles in bundle_chain:
+        if bundles in seen:
+            continue
+        seen.add(bundles)
+        params: Dict[str, str] = {
+            "location": location.strip(),
+            "bundles": bundles,
+            "time_bundle": "all",
+        }
+        if prod:
+            params["product"] = prod
+        if units:
+            params["unit_system"] = units
+        try:
+            r = requests.get(
+                f"{SPIRE_BASE}/forecast/point/optimized",
+                params=params,
+                headers={"spire-api-key": token, "User-Agent": USER_AGENT},
+                timeout=90,
+            )
+            if not r.ok:
+                continue
+            j = r.json()
+            if not isinstance(j, dict):
+                continue
+            data = j.get("data")
+            if not isinstance(data, list) or not data:
+                continue
+            rows = [cast(Dict[str, Any], x) for x in data if isinstance(x, dict)]
+            for row in rows:
+                vals = row.get("values")
+                if isinstance(vals, dict):
+                    row["values"] = normalize_opf_values(vals)
+            return rows
+        except Exception:
+            continue
+    return []
 
 
 def opf_location_from_env() -> str:
@@ -829,13 +911,23 @@ def calculate_beach_score(
     +0.5 bonus if 28°C <= T <= 32°C; −3 when RainViewer shows echo at the pin.
     """
     s = 10.0
-    low = pct_cloud(
+    low_raw = pick_num(
         values,
-        "low_cloud_cover",
-        "cloud_cover_low",
-        "low_level_cloud_cover",
+        ("low_cloud_cover", "cloud_cover_low", "low_level_cloud_cover"),
     )
-    s -= (low / 100.0) * 2.5
+    if low_raw is not None:
+        low = pct_cloud(
+            values,
+            "low_cloud_cover",
+            "cloud_cover_low",
+            "low_level_cloud_cover",
+        )
+        s -= (low / 100.0) * 2.5
+    else:
+        total_raw = pick_num(values, ("total_cloud_cover", "cloud_cover"))
+        if total_raw is not None:
+            total = pct_cloud(values, "total_cloud_cover", "cloud_cover")
+            s -= (total / 100.0) * 1.2
 
     p_th = as_probability_percent(pick_num(values, ("probability_of_thunderstorm",)))
     if p_th > 20.0:
@@ -931,7 +1023,14 @@ def flatten_for_db(
         "low_cloud_cover": low,
         "mid_cloud_cover": mid,
         "high_cloud_cover": high,
-        "ceiling_m": pick_num(v, ("ceiling",)),
+        "ceiling_m": pick_num(
+            v,
+            (
+                "ceiling",
+                "cloud_ceiling",
+                "height_of_cloud_base_above_ground_level",
+            ),
+        ),
         "cape": pick_num(
             v,
             ("cape", "CAPE", "convective_available_potential_energy"),
@@ -974,7 +1073,10 @@ def flatten_for_db(
             v,
             ("probability_of_fog", "fog_probability"),
         ),
-        "precipitation_rate": pick_num(v, ("precipitation_rate",)),
+        "precipitation_rate": pick_num(
+            v,
+            ("precipitation_rate", "precipitation_amount_1hr", "precip"),
+        ),
         "relative_humidity": pick_num(v, ("relative_humidity",)),
         "uv_index": pick_num(
             v,
@@ -1012,41 +1114,63 @@ def build_forecast_snapshot_row(
     issuance_time = str(spire_issuance or retrieved_at)
     flat = forecast_row["flat"]
 
-    source_composition = {
-        "standard_point": {
-            "endpoint": "/forecast/point",
-            "bundles_requested": spire_bundle_chain(),
-            "time_bundle": "hourly,3_hourly,6_hourly_15day",
-            "forecast_hours": 360,
-            "product": (os.environ.get("SPIRE_FORECAST_PRODUCT") or "").strip() or None,
-            "unit_system": (os.environ.get("SPIRE_FORECAST_UNIT_SYSTEM") or "").strip() or None,
-        },
-        "optimized_point_probability_overlay": {
-            "endpoint": "/forecast/point/optimized",
-            "location": opf_location_from_env(),
-            "bundles_requested": [
-                b
-                for b in (
-                    (os.environ.get("SPIRE_OPF_BUNDLES") or "").strip(),
-                    "basic,thunderstorm",
-                    "basic",
-                )
-                if b
-            ],
-            "time_bundle": "hourly",
-            "forecast_hours": 72,
-            "product": (os.environ.get("SPIRE_FORECAST_PRODUCT") or "").strip() or None,
-            "unit_system": (os.environ.get("SPIRE_FORECAST_UNIT_SYSTEM") or "").strip() or None,
-            "applied_to_this_row": opf_overlay_applied,
-        },
-    }
-    try:
-        source_composition["optimized_point_probability_overlay"]["forecast_hours"] = min(
-            max(int((os.environ.get("SPIRE_OPF_FORECAST_HOURS") or "72").strip()), 24),
-            120,
-        )
-    except ValueError:
-        pass
+    if samui_source_from_env() == "opf":
+        source_composition = {
+            "optimized_point": {
+                "endpoint": "/forecast/point/optimized",
+                "location": opf_location_from_env(),
+                "bundles_requested": [
+                    b
+                    for b in (
+                        (os.environ.get("SPIRE_OPF_BUNDLES") or "").strip(),
+                        "basic",
+                        "basic,thunderstorm",
+                    )
+                    if b
+                ],
+                "time_bundle": "all",
+                "product": (os.environ.get("SPIRE_FORECAST_PRODUCT") or "").strip() or None,
+                "unit_system": (os.environ.get("SPIRE_FORECAST_UNIT_SYSTEM") or "").strip() or None,
+            },
+        }
+        source_product = "optimized_point"
+    else:
+        source_composition = {
+            "standard_point": {
+                "endpoint": "/forecast/point",
+                "bundles_requested": spire_bundle_chain(),
+                "time_bundle": "hourly,3_hourly,6_hourly_15day",
+                "forecast_hours": 360,
+                "product": (os.environ.get("SPIRE_FORECAST_PRODUCT") or "").strip() or None,
+                "unit_system": (os.environ.get("SPIRE_FORECAST_UNIT_SYSTEM") or "").strip() or None,
+            },
+            "optimized_point_probability_overlay": {
+                "endpoint": "/forecast/point/optimized",
+                "location": opf_location_from_env(),
+                "bundles_requested": [
+                    b
+                    for b in (
+                        (os.environ.get("SPIRE_OPF_BUNDLES") or "").strip(),
+                        "basic,thunderstorm",
+                        "basic",
+                    )
+                    if b
+                ],
+                "time_bundle": "hourly",
+                "forecast_hours": 72,
+                "product": (os.environ.get("SPIRE_FORECAST_PRODUCT") or "").strip() or None,
+                "unit_system": (os.environ.get("SPIRE_FORECAST_UNIT_SYSTEM") or "").strip() or None,
+                "applied_to_this_row": opf_overlay_applied,
+            },
+        }
+        try:
+            source_composition["optimized_point_probability_overlay"]["forecast_hours"] = min(
+                max(int((os.environ.get("SPIRE_OPF_FORECAST_HOURS") or "72").strip()), 24),
+                120,
+            )
+        except ValueError:
+            pass
+        source_product = "standard_point_plus_optimized_point_probability_overlay"
 
     content_for_hash = {
         "location_id": location_id,
@@ -1085,7 +1209,7 @@ def build_forecast_snapshot_row(
 
     return {
         "source_provider": "spire",
-        "source_product": "standard_point_plus_optimized_point_probability_overlay",
+        "source_product": source_product,
         "source_composition": source_composition,
         "source_version": "weather_engine_hourly_snapshot_v1",
         "location_id": location_id,
@@ -1293,12 +1417,21 @@ def run() -> int:
     radar_status, radar_rain = echo_sample_to_radar_fields(echo)
     print(f"RainViewer sample: {echo} -> radar_status={radar_status}")
 
+    source = samui_source_from_env()
+    opf_overlay: Dict[str, Dict[str, float]] = {}
     try:
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            fut_point = ex.submit(fetch_samui_point_forecast, token, lat, lon)
-            fut_opf = ex.submit(build_opf_overlay_map_from_token, token)
-            merged_raw = fut_point.result()
-            opf_overlay = fut_opf.result()
+        if source == "opf":
+            print(
+                f"=== Samui source=opf Optimized Point {opf_location_from_env()} ===",
+                file=sys.stderr,
+            )
+            merged_raw = fetch_opf_full_forecast(token, opf_location_from_env())
+        else:
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                fut_point = ex.submit(fetch_samui_point_forecast, token, lat, lon)
+                fut_opf = ex.submit(build_opf_overlay_map_from_token, token)
+                merged_raw = fut_point.result()
+                opf_overlay = fut_opf.result()
     except Exception as e:
         print(f"[ERROR] Spire contract merge failed: {e}", file=sys.stderr)
         traceback.print_exc()
@@ -1313,7 +1446,13 @@ def run() -> int:
         print("[ERROR] No rows after parse_spire_rows.", file=sys.stderr)
         return 1
 
-    overlay_opf_probabilities(merged, opf_overlay)
+    if source == "standard":
+        overlay_opf_probabilities(merged, opf_overlay)
+    else:
+        for m in merged:
+            vals = m.get("values")
+            if isinstance(vals, dict):
+                m["values"] = normalize_opf_values(vals)
 
     _n, span_h, first_vt, last_vt = compute_spire_point_data_stats(merged_raw)
     print(
@@ -1334,7 +1473,8 @@ def run() -> int:
                 lon,
                 {**m, "flat": flat},
                 retrieved_at,
-                normalize_time_key(str(m["valid_time"])) in opf_overlay,
+                source == "opf"
+                or normalize_time_key(str(m["valid_time"])) in opf_overlay,
             )
         )
 

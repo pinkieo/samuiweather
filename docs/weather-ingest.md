@@ -1,8 +1,8 @@
 # Spire forecast ingest (4× daily)
 
 Status: CANONICAL
-Document version: 9.0
-Last updated: 2026-12-12
+Document version: 10.0
+Last updated: 2026-12-23
 Last verified: NOT VERIFIED
 Owner: ProSeadure
 
@@ -114,10 +114,47 @@ when it is called and skips a second Spire pull when
 are UTC instants (`valid_time_utc`, `issuance_time_utc`, `updated_at`)
 plus a display label `valid_time_ict`.
 
-Hourly rain chance is not computed in this app. Spire’s point forecast
-and the optimized-point overlay supply
-`probability_of_precipitation_1hr`. `flattenForDb` stores that percent
-on `weather_forecast` and `weather_forecast_snapshot`. The view
+## Koh Samui Spire source
+
+`SPIRE_SAMUI_SOURCE` selects the Samui forecast:
+
+| Value | Behaviour |
+|---|---|
+| `opf` (default) | Full Optimized Point `custom:PR_W1XNKK0` (`/forecast/point/optimized?location=custom:PR_W1XNKK0&bundles=basic&time_bundle=all`). Hourly rows out to 15 days, issued at 05Z and 17Z, garden site 9.559 N, 100.031 E. |
+| `standard` | Previous path: Standard Point 9.5127 N, 100.0137 E plus Optimized Point rain/thunder/fog overlay. |
+
+Rollback is that one env var. No code revert. Krabi and other non-Samui
+points stay on Standard Point.
+
+OPF field mapping: `ceiling` is stored as `cloud_ceiling` / `ceiling_m`.
+Hourly `precipitation_amount_1hr` fills `precipitation_rate` when the
+rate is absent. CAPE, CIN, lifted index, precipitable water, and
+low/mid/high cloud stay null when OPF omits them. They are not written
+as zero. Thunder wording uses OPF `probability_of_thunderstorm` when
+CAPE is missing.
+
+Optimized Point is limited to **200 calls/day**. The 4× ingest is the
+writer. Live `GET /api/weather`, `/api/spire/forecast`, the daily board,
+and other `getForecastFeedAt` callers do **not** hit Optimized Point on
+every request: they serve an in-process cache (20 minutes), then fresh
+`weather_forecast` rows from the last ingest when those rows look like
+OPF and are younger than 7 hours. A live OPF fetch happens only on a
+cache miss. Target daily OPF use is the four ingest calls plus rare
+misses, well below 200.
+
+The live v4 temperature blend (`lib/v4-temperature-blend.ts`) trains
+Spire high/low bias from stored snapshots. Standard Point night lows
+run about 1.05 °C warmer than Optimized Point, so a Standard-trained
+low bias must not be applied to OPF. In OPF mode the blend reads only
+snapshots whose `source_product` is `optimized_point` and whose
+issuance hour is 05Z or 17Z. Until those OPF samples exist, Spire
+high/low bias is 0; ECMWF bias can still apply. Standard mode keeps
+the 00Z/12Z Standard snapshots.
+
+Hourly rain chance is not computed in this app. Spire’s Optimized Point
+(or Standard Point plus the optimized-point overlay when rolled back)
+supplies `probability_of_precipitation_1hr`. `flattenForDb` stores that
+percent on `weather_forecast` and `weather_forecast_snapshot`. The view
 `sammi_forecast.kans_regen_pct_sammi` is derived from that column.
 
 After the rows are built, `runSamuiNowcastAfterIngest` fetches

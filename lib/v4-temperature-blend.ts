@@ -11,6 +11,8 @@ import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { ictDayUtcRange, ictYmd } from '@/lib/ecowitt-data';
 import { combinedSignal } from '@/lib/promise-timeout';
 import { SAMUI_CENTER, type SamuiWeatherForecastRow } from '@/lib/spire';
+import { getSamuiSpireSource } from '@/lib/spire-samui-source';
+import { OPF_SOURCE_PRODUCT } from '@/lib/spire-opf';
 import {
   V4_BIAS_WINDOW_DAYS,
   V4_BLEND_MODEL_ID,
@@ -21,8 +23,11 @@ import {
   ictDateFromUtcIso,
   ictHourFromUtcIso,
   isEcowittTempDayValid,
+  issuanceMatchesSource,
   parseUtcMs,
+  spireBiasesForLiveSource,
   type HistoricalTempPair,
+  type SpireTempSource,
   type V4DailyTempForecast,
   type V4TemperatureBlendSummary,
   type V4TrailingBiases,
@@ -37,6 +42,7 @@ const BLEND_TIMEOUT_MS = 12_000;
 
 let cachedBiases: {
   dateIct: string;
+  source: SpireTempSource;
   expiresAt: number;
   biases: V4TrailingBiases;
 } | null = null;
@@ -150,32 +156,42 @@ async function fetchEcmwfPrevDay1(
 
 async function fetchSpireHistoricalDayAhead(
   candidateDaysIct: string[],
+  source: SpireTempSource,
 ): Promise<Map<string, { hiC: number; loC: number }>> {
   const sb = getSupabaseAdmin();
   if (!sb || candidateDaysIct.length === 0) return new Map();
 
-  const issuanceIsos = candidateDaysIct.map((d) => `${addDaysYmd(d, -1)}T12:00:00Z`);
+  const oldestDay = candidateDaysIct[0];
+  const newestDay = candidateDaysIct[candidateDaysIct.length - 1];
+  if (!oldestDay || !newestDay) return new Map();
+  const issuanceFrom = `${addDaysYmd(oldestDay, -2)}T00:00:00Z`;
+  const issuanceTo = `${addDaysYmd(newestDay, 1)}T00:00:00Z`;
   type SnapRow = {
     issuance_time_utc: string | null;
     valid_time_utc: string | null;
     air_temperature_c: number | null;
+    source_product: string | null;
   };
   const allRows: SnapRow[] = [];
-  for (let offset = 0; offset < 3000; offset += 1000) {
-    const { data, error } = await sb
+  for (let offset = 0; offset < 8000; offset += 1000) {
+    let query = sb
       .from('weather_forecast_snapshot')
-      .select('issuance_time_utc,valid_time_utc,air_temperature_c')
+      .select('issuance_time_utc,valid_time_utc,air_temperature_c,source_product')
       .eq('location_id', SPIRE_LOCATION_ID)
-      .in('issuance_time_utc', issuanceIsos)
+      .gte('issuance_time_utc', issuanceFrom)
+      .lt('issuance_time_utc', issuanceTo)
       .gte('forecast_lead_hours', 4)
-      .lte('forecast_lead_hours', 29)
-      .range(offset, offset + 999);
+      .lte('forecast_lead_hours', 36);
+    if (source === 'opf') {
+      query = query.eq('source_product', OPF_SOURCE_PRODUCT);
+    }
+    const { data, error } = await query.range(offset, offset + 999);
     if (error || !data?.length) break;
     allRows.push(...(data as SnapRow[]));
     if (data.length < 1000) break;
   }
 
-  const grouped = new Map<string, Array<{ validTimeUtc: string; tempC: number }>>();
+  const grouped = new Map<string, Array<{ validTimeUtc: string; tempC: number; issuanceUtc: string }>>();
 
   for (const row of allRows) {
     if (
@@ -186,21 +202,31 @@ async function fetchSpireHistoricalDayAhead(
     ) {
       continue;
     }
+    if (!issuanceMatchesSource(row.issuance_time_utc, source)) continue;
     const issMs = parseUtcMs(row.issuance_time_utc);
     if (issMs === null) continue;
-    const issDateUtc = new Date(issMs).toISOString().slice(0, 10);
-    const targetDayIct = addDaysYmd(issDateUtc, 1);
     const validDayIct = ictDateFromUtcIso(row.valid_time_utc);
-    if (validDayIct !== targetDayIct) continue;
-    const list = grouped.get(targetDayIct) ?? [];
-    list.push({ validTimeUtc: row.valid_time_utc, tempC: row.air_temperature_c });
-    grouped.set(targetDayIct, list);
+    if (!validDayIct || !candidateDaysIct.includes(validDayIct)) continue;
+    const list = grouped.get(validDayIct) ?? [];
+    list.push({
+      validTimeUtc: row.valid_time_utc,
+      tempC: row.air_temperature_c,
+      issuanceUtc: row.issuance_time_utc,
+    });
+    grouped.set(validDayIct, list);
   }
 
   const out = new Map<string, { hiC: number; loC: number }>();
   for (const [day, rows] of grouped.entries()) {
+    const newestIss = rows.reduce((best, r) => {
+      const t = parseUtcMs(r.issuanceUtc) ?? 0;
+      return t > best ? t : best;
+    }, 0);
+    const preferred = newestIss
+      ? rows.filter((r) => (parseUtcMs(r.issuanceUtc) ?? 0) === newestIss)
+      : rows;
     const byHour = new Map<string, number>();
-    for (const r of rows) {
+    for (const r of preferred) {
       const k = canonicalUtcHourIso(r.validTimeUtc);
       if (k && !byHour.has(k)) byHour.set(k, r.tempC);
     }
@@ -289,9 +315,11 @@ async function loadTrailingBiases(
   todayIct: string,
   signal?: AbortSignal,
 ): Promise<V4TrailingBiases> {
+  const source = getSamuiSpireSource();
   if (
     cachedBiases &&
     cachedBiases.dateIct === todayIct &&
+    cachedBiases.source === source &&
     Date.now() < cachedBiases.expiresAt
   ) {
     return cachedBiases.biases;
@@ -302,14 +330,12 @@ async function loadTrailingBiases(
     candidateDays.push(addDaysYmd(todayIct, d));
   }
 
-  const [ecowittPrev, spireHist] = await Promise.all([
+  const [ecmwfPrev, spireHist] = await Promise.all([
     fetchEcmwfPrevDay1(signal),
-    fetchSpireHistoricalDayAhead(candidateDays),
+    fetchSpireHistoricalDayAhead(candidateDays, source),
   ]);
 
-  const pairedDays = candidateDays.filter(
-    (d) => ecowittPrev.has(d) && spireHist.has(d),
-  );
+  const pairedDays = candidateDays.filter((d) => ecmwfPrev.has(d));
 
   const ecowittByDay = new Map<string, { obsHiC: number; obsLoC: number }>();
   for (let i = 0; i < pairedDays.length; i += 12) {
@@ -322,26 +348,61 @@ async function loadTrailingBiases(
   }
 
   const pairs: HistoricalTempPair[] = [];
+  const ecmwfOnlyPairs: HistoricalTempPair[] = [];
   for (const d of pairedDays) {
     const obs = ecowittByDay.get(d);
     const sp = spireHist.get(d);
-    const ec = ecowittPrev.get(d);
-    if (!obs || !sp || !ec) continue;
-    pairs.push({
-      date: d,
-      obsHiC: obs.obsHiC,
-      obsLoC: obs.obsLoC,
-      spireHiC: sp.hiC,
-      spireLoC: sp.loC,
-      ecmwfHiC: ec.hiC,
-      ecmwfLoC: ec.loC,
-    });
+    const ec = ecmwfPrev.get(d);
+    if (!obs || !ec) continue;
+    if (sp) {
+      pairs.push({
+        date: d,
+        obsHiC: obs.obsHiC,
+        obsLoC: obs.obsLoC,
+        spireHiC: sp.hiC,
+        spireLoC: sp.loC,
+        ecmwfHiC: ec.hiC,
+        ecmwfLoC: ec.loC,
+      });
+    } else {
+      ecmwfOnlyPairs.push({
+        date: d,
+        obsHiC: obs.obsHiC,
+        obsLoC: obs.obsLoC,
+        spireHiC: obs.obsHiC,
+        spireLoC: obs.obsLoC,
+        ecmwfHiC: ec.hiC,
+        ecmwfLoC: ec.loC,
+      });
+    }
   }
 
-  const biases = computeTrailingBiases(pairs, todayIct, V4_BIAS_WINDOW_DAYS);
-  if (biases.samplesUsed > 0) {
+  const sourceBiases = computeTrailingBiases(pairs, todayIct, V4_BIAS_WINDOW_DAYS);
+  const ecmwfBiases = computeTrailingBiases(
+    pairs.length > 0 ? pairs : ecmwfOnlyPairs,
+    todayIct,
+    V4_BIAS_WINDOW_DAYS,
+  );
+  const spirePick = spireBiasesForLiveSource({
+    source,
+    opfSamplesUsed: source === 'opf' ? sourceBiases.samplesUsed : 0,
+    standardBiases: sourceBiases,
+    opfBiases: sourceBiases,
+  });
+  const biases: V4TrailingBiases = {
+    windowDays: V4_BIAS_WINDOW_DAYS,
+    samplesUsed: Math.max(spirePick.samplesUsed, ecmwfBiases.samplesUsed),
+    windowFrom: spirePick.windowFrom ?? ecmwfBiases.windowFrom,
+    windowTo: spirePick.windowTo ?? ecmwfBiases.windowTo,
+    spireHiBiasC: spirePick.spireHiBiasC,
+    spireLoBiasC: spirePick.spireLoBiasC,
+    ecmwfHiBiasC: ecmwfBiases.ecmwfHiBiasC,
+    ecmwfLoBiasC: ecmwfBiases.ecmwfLoBiasC,
+  };
+  if (biases.samplesUsed > 0 || source === 'opf') {
     cachedBiases = {
       dateIct: todayIct,
+      source,
       expiresAt: Date.now() + BIAS_CACHE_TTL_MS,
       biases,
     };

@@ -224,7 +224,9 @@ function minNum(values: Array<number | null | undefined>): number | null {
 
 function thunderChance(row: SamuiWeatherForecastRow): number | null {
   const k = row.sammi?.kansOnweerPctSammi;
-  return k != null && Number.isFinite(k) ? k : null;
+  if (k != null && Number.isFinite(k)) return k;
+  const live = row.thunderProb;
+  return live != null && Number.isFinite(live) ? live : null;
 }
 
 function fogChance(row: SamuiWeatherForecastRow): number | null {
@@ -240,10 +242,11 @@ function ceilingOf(row: SamuiWeatherForecastRow): number | null {
 
 export function isThunderyHour(row: SamuiWeatherForecastRow): boolean {
   const chance = thunderChance(row);
-  const cape = row.cape ?? 0;
+  const cape = row.cape != null && Number.isFinite(row.cape) ? row.cape : null;
+  const capeHigh = cape != null && cape >= THUNDER_CAPE;
   const wet = rainChancePercentForRow(row) >= 20 || row.precipRate >= 0.08;
-  if (chance != null && chance >= THUNDER_CHANCE && (wet || cape >= THUNDER_CAPE)) return true;
-  return cape >= THUNDER_CAPE && wet;
+  if (chance != null && chance >= THUNDER_CHANCE && (wet || capeHigh)) return true;
+  return capeHigh && wet;
 }
 
 function toHourView(row: SamuiWeatherForecastRow): HourView {

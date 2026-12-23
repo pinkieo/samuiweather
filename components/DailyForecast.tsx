@@ -145,7 +145,13 @@ function isSignificantHour(row: SamuiWeatherForecastRow): boolean {
 }
 
 function isThunderyHour(row: SamuiWeatherForecastRow): boolean {
-  return row.cape != null && Number.isFinite(row.cape) && row.cape >= THUNDER_CAPE_JKG;
+  if (row.cape != null && Number.isFinite(row.cape) && row.cape >= THUNDER_CAPE_JKG) {
+    return true;
+  }
+  const thunder =
+    row.sammi?.kansOnweerPctSammi ??
+    (row.thunderProb != null && Number.isFinite(row.thunderProb) ? row.thunderProb : null);
+  return thunder != null && thunder >= 20;
 }
 
 function isSignificantNearTerm(row: SamuiWeatherForecastRow): boolean {
